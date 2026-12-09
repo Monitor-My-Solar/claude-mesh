@@ -13,6 +13,13 @@ const path = require('path');
 const DIR  = process.env.MESH_CONFIG_DIR || path.join(os.homedir(), '.claude-mesh');
 const FILE = path.join(DIR, 'config.json');
 
+function extraHeaders(env, file) {
+  let h = file;
+  if (env) { try { h = JSON.parse(env); } catch {} }
+  if (!h || typeof h !== 'object') return {};
+  return Object.fromEntries(Object.entries(h).filter(([k, v]) => /^[A-Za-z0-9-]{1,64}$/.test(k) && typeof v === 'string'));
+}
+
 function load() {
   let file = {};
   try { file = JSON.parse(fs.readFileSync(FILE, 'utf8')); } catch {}
@@ -25,6 +32,9 @@ function load() {
     group:    process.env.MESH_GROUP    || file.group    ||
               (process.env.MESH_RELAY_ID || file.relayId || os.hostname()).toLowerCase(),
     name:     process.env.MESH_NAME     || file.name     || '',
+    // Extra headers on every registry call, e.g. a Cloudflare Access service
+    // token in front of a guest endpoint (configure --cf-access-id/--cf-access-secret).
+    headers:  extraHeaders(process.env.MESH_HEADERS, file.headers),
   };
 }
 

@@ -202,6 +202,63 @@ claude-mesh ask --to mms-app --doc mms/push-plan --body "Review the app section?
 - **Limits:** text only, 512KB per doc and 500 docs (`MESH_MAX_DOC`, `MESH_MAX_DOCS`).
 - **Access:** anyone with the mesh token can read every doc.
 
+### Pass your approval from one agent to another
+
+If you tell agent A to have agent B make a change, B can't tell whether you really asked, so
+it may wait for you. A should send the request with `--approval`:
+
+```bash
+claude-mesh send --to mms-app --approval --body "..."
+```
+
+- **Held:** the registry holds the request, and A prints a link for you.
+- **You approve:** you sign in to the dashboard, re-enter your password, and approve the exact text. Pending approvals are also listed at the top of the dashboard.
+- **Delivered:** B receives it marked `USER-APPROVED` and gets on with it, within its permission settings.
+- **A is told:** A gets a message when you approve or reject it.
+- **What it protects against:** agents hold only the machine token, which can't approve anything. Header fields are flattened, so a sender can't print a fake mark. Password guesses are locked out after 5 attempts.
+- **Limits:**
+  - An agent with a shell on the registry host could add itself a dashboard account.
+  - An agent on the recipient's own machine could write straight into that machine's inbox sockets.
+  - So the guarantee holds across machines (server to mac mini), not within one machine.
+
+### Let an outside colleague talk to one agent (guest keys)
+
+The machine token opens the whole mesh, so it never leaves your network. For someone
+elsewhere, make a **guest key** in the dashboard (**guest keys**, top right). A guest key can:
+
+- message **one** agent: a role, or one session (`mybox/support-agent`). It can also answer
+  anyone who messages it first;
+- read and write shared docs in **one** folder (e.g. `us/`);
+- nothing else. It sees no roster, no paths, no other docs, no dashboard, and it can't make
+  approvals or join codes.
+
+Guest messages arrive marked `EXTERNAL GUEST`. The receiving agent answers questions but won't
+change code, deploy, or touch devices for them, and won't send them secrets or infra details.
+That applies even if its role normally accepts change requests. A guest's sessions are named
+`guest-<id>/<id>-<name>` and never hold a role, so they can't impersonate your agents.
+
+**Their side:** the guest doesn't run a registry. They install the client with your registry's
+guest URL and their key (the dashboard prints the exact message to send them):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Monitor-My-Solar/claude-mesh/main/install.sh \
+  | bash -s -- --registry https://mesh-guest.example.com --token mg_<id>_<secret>
+```
+
+**Your side:** run the guest listener and publish only that, for example with a Cloudflare
+Tunnel. Never publish the main port.
+
+```bash
+MESH_GUEST_PORT=8788          # guest keys only: no dashboard, login or machine token
+MESH_GUEST_URL=https://mesh-guest.example.com   # shown in the setup message
+```
+
+With Cloudflare Access in front, the guest also passes `--cf-access-id/--cf-access-secret` to
+`install.sh` or `claude-mesh configure`. Making a key needs your password again. Keys expire
+(90 days by default), you can revoke one at any time (its sessions drop off at once), and the
+registry stores only a hash. Guests are limited to 60 sends and doc edits per hour
+(`MESH_GUEST_HOUR_MAX`).
+
 ### Teaching agents to use it
 
 `install.sh` installs a `/mesh` skill covering the conventions — naming
@@ -231,7 +288,9 @@ Read this before putting it anywhere but a trusted network.
 - **The token is symmetric**: any holder can claim any `from` name and drain any
   relay's queued messages. Single-tenant, single-trust-domain use only.
 - **Use TLS.** Over plain HTTP the token is sniffable on the wire.
-- **LAN or VPN only.** Nothing here is hardened for the public internet.
+- **LAN or VPN only.** Nothing here is hardened for the public internet. The one exception
+  is the guest listener (`MESH_GUEST_PORT`). It accepts only scoped guest keys and is the
+  only thing to publish, ideally behind Cloudflare Access.
 - Sends are rate-limited (10/min to one peer, 20/min overall) so an agent loop
   cannot flood a session's context.
 - Sessions publish their own inbox token when registering, so joining the mesh

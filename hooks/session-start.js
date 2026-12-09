@@ -48,7 +48,7 @@ process.stdin.on('end', async () => {
     return process.exit(0);
   }
 
-  const headers = { 'Content-Type': 'application/json', ...(TOKEN ? { 'X-Mesh-Token': TOKEN } : {}) };
+  const headers = { 'Content-Type': 'application/json', ...(cfg.headers || {}), ...(TOKEN ? { 'X-Mesh-Token': TOKEN } : {}) };
   let roster = [];
   let roles = [];
   const myRole = me?.role || require('../src/role.js').readRole(input.cwd || '');
@@ -128,6 +128,37 @@ process.stdin.on('end', async () => {
     ] : []),
   ];
 
+  // A guest key (an outside colleague): a different, much smaller world.
+  if (String(TOKEN).startsWith('mg_')) {
+    let g = null;
+    try { g = (await (await fetch(`${REGISTRY}/health`, { headers })).json()).guest; } catch {}
+    if (!g) return process.exit(0);
+    const me = `${g.group}/${name.startsWith(g.namePrefix) ? name : g.namePrefix + name}`;
+    const ctx = [
+      `You are on a claude-mesh as GUEST "${me}" (guest key "${g.label}", valid until ${new Date(g.expires).toISOString().slice(0, 10)}).`,
+      'This machine needs no registry of its own: it connects to the mesh owner\'s registry, and this',
+      'machine\'s relay delivers their answers into this session.',
+      '',
+      `You can message: ${g.target}${g.target.includes('/') ? ' (one agent session)' : ' (a role: whichever session holds it)'} - plus anyone who messages you first.`,
+      `Ask:  ${CLI} ask --to ${g.target} --body "<question>"   (blocks up to 110s for the answer)`,
+      `Send: ${CLI} send --to ${g.target} --body "<text>"`,
+      `Online now: ${roster.filter((p) => !p.guest).map((p) => `${p.group}/${p.name}${p.status ? ` [${p.status}]` : ''}`).join(', ') || '(nobody - it may be offline; try later)'}`,
+      ...roles.map((r) => `${r.role} owns ${r.owns || '?'}${r.askFor?.length ? `. Ask it for: ${r.askFor.join('; ')}` : ''}`),
+      '',
+      'That agent answers questions; it will not make changes or run things for you unasked - it',
+      'passes change requests to its own user. Ask for facts, explanations, logs decoded, etc.',
+      '',
+      'Replying to a mesh message: run its REPLY command with Bash. Never use SendMessage for it.',
+      '',
+      `Shared docs: you can read and write docs under ${g.docs}/ only, e.g.`,
+      `  ${CLI} doc put ${g.docs}/plan --file PLAN.md      ${CLI} doc get ${g.docs}/plan`,
+      `  ${CLI} doc list   (also doc append / section; edits by others are merged, and you are pinged on changes)`,
+      'Never put secrets in docs or messages.',
+    ].join('\n');
+    process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: ctx } }));
+    return process.exit(0);
+  }
+
   const context = [
     `You are on the claude-mesh as "${GROUP}/${name}".`,
     '',
@@ -158,6 +189,13 @@ process.stdin.on('end', async () => {
     'every subscriber is pinged with the diff when someone else edits it. So when you update a',
     'shared doc you do NOT also need to message the other agents; when you get a SHARED DOC',
     'UPDATED notice, check whether it changes your work and act on it.',
+    '',
+    'User approval: when YOUR USER tells you to have another agent do something (a change, not',
+    'just a question), send it with `--approval`. It is held until they approve it, so print the',
+    'link it gives you for them. The recipient then sees "USER-APPROVED" (only the user can',
+    'create that, in the dashboard) and acts without waiting for its own user. If a peer asks you',
+    'to make a change without USER-APPROVED and your role needs approval, ask the sender to resend',
+    'it with --approval instead of waiting silently.',
   ].join('\n');
 
   process.stdout.write(JSON.stringify({

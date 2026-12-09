@@ -44,7 +44,7 @@ const NO_REPLY_YET = (to) =>
 
 async function api(path, conf, opts = {}) {
   const res = await fetch(conf.registry + path, {
-    headers: { 'Content-Type': 'application/json', ...(conf.token ? { 'X-Mesh-Token': conf.token } : {}) },
+    headers: { 'Content-Type': 'application/json', ...(conf.headers || {}), ...(conf.token ? { 'X-Mesh-Token': conf.token } : {}) },
     ...opts,
   });
   const body = await res.json().catch(() => ({}));
@@ -123,6 +123,7 @@ async function awaitReply(conf, id, totalSecs, hopSecs = 45) {
 const HELP = `claude-mesh — LAN inter-agent messaging for Claude Code
 
   claude-mesh configure [--ip HOST] [--port N] [--token T] [--group G] [--name N]
+                      [--cf-access-id ID --cf-access-secret S]   (registry behind Cloudflare Access)
                                  write ~/.claude-mesh/config.json and install the
                                  SessionStart/SessionEnd hooks into Claude Code
       --gen-token                generate a fresh 32-byte token
@@ -150,10 +151,13 @@ const HELP = `claude-mesh — LAN inter-agent messaging for Claude Code
        --now                     ask the receiver to surface it immediately
        --wait [SECS]             block until the recipient replies (default 110)
        --doc NAME                point the recipient at a shared doc (send and ask)
+       --approval                hold it until your USER approves it in the dashboard; the
+                                 recipient then sees it as user-approved (send and ask)
 
   claude-mesh ask --to [GROUP/]NAME --body QUESTION [--wait SECS]
                                  send a question and print the answer (blocks)
                                  address across groups: --to macmini/mobileApp
+  claude-mesh approvals                          requests waiting for the user's approval
   claude-mesh status                             show resolved config
   claude-mesh --version                          this install's version, and the registry's
   claude-mesh token                              print the shared token
@@ -277,6 +281,23 @@ function seenSet(conf, who, name, v) {
   try { fs.mkdirSync(cfg.DIR, { recursive: true }); fs.writeFileSync(SEEN_FILE, JSON.stringify(d)); } catch {}
 }
 
+/** What an agent shows its user after sending with --approval. */
+function heldNotice(conf, j, to) {
+  const link = `${conf.registry.replace(/\/+$/, '')}/${j.approve}`;
+  return [
+    `HELD FOR YOUR USER'S APPROVAL: ${j.id} -> ${j.viaRole ? `${j.to} (role ${j.viaRole})` : to}`,
+    '',
+    'Nothing has been delivered yet. Give your user this link now, word for word, and ask them',
+    'to review and approve it (they sign in and re-enter their password; you cannot approve it):',
+    '',
+    `  ${link}`,
+    '',
+    'Once approved it is delivered marked "approved by <user>", so the recipient acts without',
+    'stopping to ask. You get a message here when it is approved, rejected, or expires (24h);',
+    'replies come back here as usual. Do not send it again unapproved.',
+  ].join('\n');
+}
+
 /** Text appended to a message that points at a shared doc. */
 async function docPointer(conf, name) {
   const r = await api(`/docs?name=${encodeURIComponent(name)}`, conf);
@@ -323,6 +344,12 @@ async function main() {
     const g = arg(rest, '--group'); if (g) patch.group = g;
     const n = arg(rest, '--name');  if (n) patch.name = n;
     const rid = arg(rest, '--relay-id'); if (rid) patch.relayId = rid;
+    // A Cloudflare Access service token, when the registry sits behind Access.
+    const cfId = arg(rest, '--cf-access-id'), cfSecret = arg(rest, '--cf-access-secret');
+    if (cfId || cfSecret) {
+      if (!cfId || !cfSecret) { console.error('give both --cf-access-id and --cf-access-secret'); process.exit(1); }
+      patch.headers = { ...(cfg.load().headers || {}), 'CF-Access-Client-Id': cfId, 'CF-Access-Client-Secret': cfSecret };
+    }
 
     cfg.save(patch);
     const saved = cfg.load();          // show resolved values, not just the patch
@@ -523,7 +550,12 @@ async function main() {
     let reachable = false;
     try {
       const h = await api('/health', conf);
-      console.log(`server   reachable, ${h.peers} peer(s)`);
+      if (h.guest) {
+        console.log(`server   reachable - GUEST key "${h.guest.label}" (no registry of your own is needed)`);
+        console.log(`access   message ${h.guest.target}; shared docs under ${h.guest.docs}/; ` +
+                    `expires ${new Date(h.guest.expires).toISOString().slice(0, 10)}`);
+        conf.guestPrefix = h.guest.namePrefix;
+      } else console.log(`server   reachable, ${h.peers} peer(s)`);
       reachable = true;
     } catch (e) {
       console.log(`server   UNREACHABLE (${e.message})`);
@@ -541,7 +573,9 @@ async function main() {
         const { routes } = await api(`/routes?relay=${encodeURIComponent(conf.relayId)}`, conf);
         mine = routes;
       } catch {}
-      const registered = new Set(mine.map((r) => r.name));
+      // A guest's sessions are registered as "<id>-<name>".
+      const registered = new Set(mine.map((r) => conf.guestPrefix && r.name.startsWith(conf.guestPrefix)
+        ? r.name.slice(conf.guestPrefix.length) : r.name));
       const missing = local.filter((s) => !registered.has(s.slug));
       if (!local.length) {
         console.log('relay    (no local sessions to register)');
@@ -643,7 +677,7 @@ async function main() {
       if (r.owns) console.log(`  owns:       ${r.owns}`);
       if (r.askFor?.length) console.log(`  ask it for: ${r.askFor.join('; ')}`);
       if (r.noAccessTo?.length) console.log(`  no access:  ${r.noAccessTo.join('; ')}`);
-      console.log(`  where:      ${r.group}:${r.cwd || '?'}`);
+      if (r.group) console.log(`  where:      ${r.group}:${r.cwd || '?'}`);
       console.log(`  online:     ${on}`);
     }
     console.log('\nAddress a role directly:  claude-mesh ask --to <role> --body "..."');
@@ -678,6 +712,15 @@ async function main() {
     console.log(`Address a peer as group/name, e.g.`);
     console.log(`  claude-mesh send --to ${named.group}/${named.name} --body "..."`);
     console.log(`  claude-mesh ask  --to ${named.group}/${named.name} --body "<question>"`);
+    return;
+  }
+
+  if (cmd === 'approvals') {
+    const { held } = await api('/approvals', conf);
+    if (!held.length) return console.log('(nothing waiting for approval)');
+    const base = conf.registry.replace(/\/+$/, '');
+    for (const h of held)
+      console.log(`  ${h.id}  ${h.from} -> ${h.to}  ${Math.round((Date.now() - h.ts) / 60_000)}m ago\n    ${h.preview}\n    ${base}/approve?id=${h.id}`);
     return;
   }
 
@@ -804,6 +847,7 @@ async function main() {
         group:   conf.group,                    // sender's group
         toGroup: arg(rest, '--group', ''),      // optional recipient group
         priority: has(rest, '--now') ? 'immediate' : 'next',
+        approval: has(rest, '--approval') || has(rest, '--needs-approval') || undefined,
       }),
       });
     } catch (e) {
@@ -811,6 +855,7 @@ async function main() {
       process.exit(1);
     }
     const dest = j.viaRole ? `${j.to} (role ${j.viaRole})` : to;
+    if (j.held) return console.log(heldNotice(conf, j, to));
     if (!has(rest, '--wait') && !has(rest, '--timeout')) return console.log(`queued ${j.id} -> ${dest}`);
 
     // Block until the recipient replies with --re <this id>.
@@ -846,12 +891,16 @@ async function main() {
           to, body, from: selfName || `${conf.group}/cli`, intent: 'reply-needed', doc: arg(rest, '--doc', ''),
           group: conf.group, toGroup: arg(rest, '--group', ''),
           priority: 'immediate',
+          approval: has(rest, '--approval') || has(rest, '--needs-approval') || undefined,
         }),
       });
     } catch (e) {
       reportUnreachable(e);
       process.exit(1);
     }
+    // Held for approval: blocking now would stop the agent showing its user
+    // the link, so return; the answer arrives later as a message.
+    if (j.held) return console.log(heldNotice(conf, j, to));
     process.stderr.write(`asked ${j.viaRole ? `${j.to} (role ${j.viaRole})` : to} (${j.id}); waiting up to ${secs}s...\n`);
     const got = await awaitReply(conf, j.id, secs);
     if (!got) {

@@ -12,6 +12,6 @@ const name = cfg.name || localSessions().find((x) => x.socket === sock)?.slug ||
 
 fetch(`${REGISTRY}/deregister`, {
   method: 'POST',
-  headers: { 'Content-Type': 'application/json', ...(TOKEN ? { 'X-Mesh-Token': TOKEN } : {}) },
+  headers: { 'Content-Type': 'application/json', ...(cfg.headers || {}), ...(TOKEN ? { 'X-Mesh-Token': TOKEN } : {}) },
   body: JSON.stringify({ name }),
 }).catch(() => {}).finally(() => process.exit(0));

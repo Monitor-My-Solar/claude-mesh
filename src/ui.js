@@ -16,7 +16,10 @@ const SHELL_CSS = `
        font:14px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace}`;
 
 /** Login, or first-run account creation when no users exist yet. */
-function loginPage({ setup = false, error = '' } = {}) {
+const escHtml = (v) => String(v ?? '').replace(/[&<>"']/g, (c) =>
+  ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+function loginPage({ setup = false, error = '', next = '' } = {}) {
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -36,6 +39,7 @@ function loginPage({ setup = false, error = '' } = {}) {
   .err{color:var(--bad);font-size:12px;margin-top:12px}
 </style></head><body><div class="wrap">
 <form method="POST" action="${setup ? 'setup' : 'login'}">
+  ${next ? `<input type="hidden" name="next" value="${escHtml(next)}">` : ''}
   <h1>claude-mesh</h1>
   <p>${setup ? 'Create the first account. It will be the admin.' : 'Sign in to view the mesh.'}</p>
   <label for="u">username</label>
@@ -47,6 +51,60 @@ function loginPage({ setup = false, error = '' } = {}) {
   <button type="submit">${setup ? 'Create account' : 'Sign in'}</button>
   ${error ? `<div class="err">${error}</div>` : ''}
 </form></div></body></html>`;
+}
+
+/**
+ * One held request, shown to the signed-in user to approve or reject. The
+ * password is asked again on purpose: an agent driving a browser that already
+ * holds the session cookie must still not be able to approve its own request.
+ */
+function approvePage({ h, user, error = '', done = '' }) {
+  const age = h ? Math.round((Date.now() - h.msg.ts) / 60_000) : 0;
+  return `<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Approve request</title><style>${SHELL_CSS}
+  .wrap{max-width:760px;margin:0 auto;padding:24px 16px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:22px;margin-top:14px}
+  h1{font-size:16px;margin:0 0 6px} .dim{color:var(--dim);font-size:12px}
+  dl{display:grid;grid-template-columns:max-content 1fr;gap:6px 14px;margin:14px 0;font-size:13px}
+  dt{color:var(--dim)} dd{margin:0;word-break:break-word}
+  pre{white-space:pre-wrap;word-break:break-word;background:var(--bg);border:1px solid var(--line);
+      border-radius:6px;padding:12px;font-size:12.5px;max-height:50vh;overflow:auto}
+  label{display:block;font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:var(--dim);margin:14px 0 4px}
+  input{width:100%;max-width:320px;padding:8px 10px;background:var(--bg);color:var(--fg);
+        border:1px solid var(--line);border-radius:6px;font:inherit}
+  .row{display:flex;gap:10px;flex-wrap:wrap;margin-top:16px}
+  button{padding:9px 18px;border:0;border-radius:6px;font:inherit;font-weight:600;cursor:pointer}
+  .yes{background:var(--ok);color:#04121f} .no{background:transparent;color:var(--bad);border:1px solid var(--bad)}
+  .err{color:var(--bad);font-size:13px;margin-top:12px} .ok{color:var(--ok);font-size:14px}
+  a{color:var(--acc)}
+</style></head><body><div class="wrap">
+<a class="dim" href=".">&larr; mesh dashboard</a>
+<div class="card">
+${done ? `<h1 class="ok">${escHtml(done)}</h1>` : !h ? '<h1>No such request</h1><p class="dim">It was already decided, or expired.</p>' : `
+  <h1>Approve this request?</h1>
+  <p class="dim">An agent asked to send this on your behalf. If you approve, the recipient is told
+  <b>you</b> authorised it (verified by the registry) and can act without stopping to ask you.
+  Its own permission settings still apply.</p>
+  <dl>
+    <dt>from</dt><dd>${escHtml(h.msg.fromAddr || h.msg.from)}${h.msg.fromRole ? ` (role ${escHtml(h.msg.fromRole)})` : ''}</dd>
+    <dt>to</dt><dd>${escHtml(h.toLabel)}</dd>
+    <dt>asked</dt><dd>${age} min ago</dd>
+    ${h.msg.docRef ? `<dt>shared doc</dt><dd>${escHtml(h.msg.docRef.name)} at v${Number(h.msg.docRef.version)} - you approve that version; <a href="docs/view?name=${encodeURIComponent(h.msg.docRef.name)}&v=${Number(h.msg.docRef.version)}" target="_blank">read it</a></dd>` : ''}
+  </dl>
+  <pre>${escHtml(h.msg.body)}</pre>
+  <form method="POST" action="approve">
+    <input type="hidden" name="id" value="${escHtml(h.msg.id)}">
+    <label for="p">your password (${escHtml(user)}) - required to approve</label>
+    <input id="p" name="password" type="password" autocomplete="current-password">
+    <div class="row">
+      <button class="yes" name="decision" value="approve">Approve &amp; deliver</button>
+      <button class="no" name="decision" value="reject" formnovalidate>Reject</button>
+    </div>
+    ${error ? `<div class="err">${escHtml(error)}</div>` : ''}
+  </form>`}
+</div></div></body></html>`;
 }
 
 function page(token) {
@@ -90,7 +148,7 @@ function page(token) {
 <header>
   <h1>claude-mesh</h1>
   <span class="dim" id="meta">loading…</span>
-  <span style="margin-left:auto"><a class="dim" href="logout">sign out</a></span>
+  <span style="margin-left:auto"><a class="dim" href="guests">guest keys</a> · <a class="dim" href="logout">sign out</a></span>
 </header>
 <main id="out"></main>
 <script>
@@ -100,13 +158,14 @@ const ago = ms => { const s = Math.round(ms/1000);
 
 async function load(){
   const h = {};       // cookie is sent automatically
-  let peers = [], health = {}, docs = [];
+  let peers = [], health = {}, docs = [], approvals = [];
   try {
     [peers, health, docs] = await Promise.all([
       fetch('peers', {headers:h}).then(r=>r.json()).then(d=>d.peers||[]),
       fetch('health', {headers:h}).then(r=>r.json()),
       fetch('docs', {headers:h}).then(r=>r.json()).then(d=>d.docs||[]).catch(()=>[]),
     ]);
+    approvals = await fetch('approvals', {headers:h}).then(r=>r.json()).then(d=>d.held||[]).catch(()=>[]);
   } catch(e){ document.getElementById('meta').textContent = 'registry unreachable'; return; }
 
   // The newest version anyone reports is treated as current, so machines that
@@ -126,7 +185,12 @@ async function load(){
   if (!peers.length){ out.innerHTML = '<div class="empty">No sessions registered.<br>' +
       'Check that each machine is running <code>claude-mesh service</code>.</div>'; return; }
 
-  out.innerHTML = Object.keys(groups).sort().map(g => {
+  const pend = approvals.length ? '<section class="grp"><h2>waiting for your approval</h2><table>' +
+    '<tr><th>from</th><th>to</th><th>request</th><th></th></tr>' +
+    approvals.map(a => '<tr><td>'+esc(a.from)+'</td><td>'+esc(a.to)+'</td><td class="cwd">'+esc(a.preview)+'</td>' +
+      '<td><a href="approve?id='+encodeURIComponent(a.id)+'">review</a></td></tr>').join('') +
+    '</table></section>' : '';
+  out.innerHTML = pend + Object.keys(groups).sort().map(g => {
     const rows = groups[g]
       .sort((a,b)=> (b.named-a.named) || (b.seen-a.seen))
       .map(p => {
@@ -160,4 +224,88 @@ load(); setInterval(load, 5000);
 </script></body></html>`;
 }
 
-module.exports = { page, loginPage };
+/**
+ * Guest keys: outside colleagues limited to one agent and one doc folder.
+ * Making one needs the password again, like approving: an agent that drives
+ * a signed-in browser must not be able to mint itself an outside key.
+ */
+function guestsPage({ list = [], user, error = '', done = '', made = null, form = {} }) {
+  const url = process.env.MESH_GUEST_URL || 'https://<your guest URL - set MESH_GUEST_URL>';
+  const day = (t) => t ? new Date(t).toISOString().slice(0, 10) : '—';
+  const install = made ? `curl -fsSL https://raw.githubusercontent.com/Monitor-My-Solar/claude-mesh/main/install.sh \\
+  | bash -s -- --registry ${url} --token ${made.key}` : '';
+  const steps = made ? `Hi - here is your access to our Claude agent mesh. You do NOT need to run a registry
+or any server: your machine connects to ours, and a small background relay delivers
+answers into your Claude Code sessions.
+
+1. Needs: Node 18+, git, Claude Code (macOS or Linux).
+2. Install and connect (this key is personal - don't share it or commit it):
+
+${install}
+
+   (If we gave you Cloudflare Access credentials, add:
+     --cf-access-id <id> --cf-access-secret <secret>)
+
+3. Open a new Claude Code session. It is told who it can talk to:
+   ${made.guest.target}. Just ask it, e.g.
+   "ask ${made.guest.target} on the mesh how X works".
+   Or from a shell:  claude-mesh ask --to ${made.guest.target} --body "<question>"
+4. Shared notes: docs under ${made.guest.docs}/ (claude-mesh doc put ${made.guest.docs}/plan --file plan.md).
+5. Check it: claude-mesh status
+
+The key expires ${day(made.guest.expires)}.` : '';
+  return `<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Guest keys</title><style>${SHELL_CSS}
+  .wrap{max-width:900px;margin:0 auto;padding:24px 16px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:22px;margin-top:14px}
+  h1{font-size:16px;margin:0 0 6px} h2{font-size:14px;margin:0 0 8px} .dim{color:var(--dim);font-size:12px}
+  table{width:100%;border-collapse:collapse;font-size:13px} th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--line)}
+  th{font-size:11px;text-transform:uppercase;color:var(--dim)}
+  label{display:block;font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:var(--dim);margin:12px 0 4px}
+  input{width:100%;max-width:380px;padding:8px 10px;background:var(--bg);color:var(--fg);border:1px solid var(--line);border-radius:6px;font:inherit}
+  button{padding:8px 16px;border:0;border-radius:6px;font:inherit;font-weight:600;cursor:pointer;background:var(--acc);color:#04121f;margin-top:14px}
+  .rev{background:transparent;color:var(--bad);border:1px solid var(--bad);padding:3px 10px;margin:0}
+  pre{white-space:pre-wrap;word-break:break-all;background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:12px;font-size:12.5px}
+  .err{color:var(--bad);font-size:13px;margin-top:12px} .ok{color:var(--ok)} .warn{color:var(--warn)} a{color:var(--acc)}
+</style></head><body><div class="wrap">
+<a class="dim" href=".">&larr; mesh dashboard</a>
+<div class="card">
+  <h1>Guest keys</h1>
+  <p class="dim">For people outside this network. A guest can message one agent (a role, or one session),
+  reply to anyone who messages them, and read/write shared docs in one folder - nothing else: no roster,
+  no other docs, no dashboard, no approvals. Your agents see their messages marked EXTERNAL GUEST and will
+  not make changes for them unasked. Guests connect through the guest listener (${escHtml(url)}).</p>
+  ${done ? `<p class="ok">${escHtml(done)}</p>` : ''}
+</div>
+${made ? `<div class="card"><h2 class="ok">Key made for ${escHtml(made.guest.label)} - copy it now, it is not shown again</h2>
+  <pre>${escHtml(made.key)}</pre>
+  <h2>Send them this</h2><pre>${escHtml(steps)}</pre>
+  <p class="dim">Send the key privately (not in a shared channel). Revoke it below at any time.</p></div>` : ''}
+<div class="card"><h2>Existing keys</h2>
+${list.length ? `<table><tr><th>guest</th><th>may message</th><th>docs</th><th>expires</th><th>last seen</th><th></th></tr>
+${list.map((g) => `<tr><td>${escHtml(g.label)} <span class="dim">(${escHtml(g.id)})</span></td><td>${escHtml(g.target)}</td>
+  <td>${escHtml(g.docs)}/</td><td>${day(g.expires)}</td><td class="dim">${g.lastSeen ? day(g.lastSeen) : 'never'}</td>
+  <td>${g.active ? `<form method="POST" action="guests" style="margin:0"><input type="hidden" name="action" value="revoke">
+  <input type="hidden" name="id" value="${escHtml(g.id)}"><button class="rev">revoke</button></form>`
+  : `<span class="warn">${g.revoked ? 'revoked' : 'expired'}</span>`}</td></tr>`).join('')}</table>`
+  : '<p class="dim">None yet.</p>'}
+</div>
+<div class="card"><h2>New guest key</h2>
+<form method="POST" action="guests">
+  <input type="hidden" name="action" value="create">
+  <label for="l">their name</label><input id="l" name="label" required value="${escHtml(form.label || '')}" placeholder="Alex (field support)">
+  <label for="t">may message - a role, or group/session</label><input id="t" name="target" required value="${escHtml(form.target || '')}" placeholder="mybox/support-agent">
+  <p class="dim">A role reaches whichever session holds it right now (any terminal in that repo). For one
+  dedicated agent, start a session for them, /rename it, and give group/session.</p>
+  <label for="d">doc folder</label><input id="d" name="docs" value="${escHtml(form.docs || '')}" placeholder="partner">
+  <label for="x">valid for (days)</label><input id="x" name="days" value="${escHtml(form.days || '90')}">
+  <label for="p">your password (${escHtml(user)}) - required</label><input id="p" name="password" type="password" autocomplete="current-password">
+  <div><button>Make key</button></div>
+  ${error ? `<div class="err">${escHtml(error)}</div>` : ''}
+</form></div>
+</div></body></html>`;
+}
+
+module.exports = { page, loginPage, approvePage, guestsPage };

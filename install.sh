@@ -16,7 +16,7 @@ REF="${MESH_REF:-}"
 APP="$HOME/.claude-mesh/app"
 BINDIR="${MESH_BINDIR:-$HOME/.local/bin}"
 
-REGISTRY=""; TOKEN=""; GROUP=""; RELAY_ID=""; NO_SERVICE=0; MODE=""; JOIN=""
+REGISTRY=""; TOKEN=""; GROUP=""; RELAY_ID=""; NO_SERVICE=0; MODE=""; JOIN=""; CF_ID=""; CF_SECRET=""
 
 # Interactive prompts need a real terminal. Piping the script through bash
 # leaves stdin as the pipe, so read from /dev/tty when one exists.
@@ -55,6 +55,8 @@ while [ $# -gt 0 ]; do
     --registry|--ip) REGISTRY="${2:?--registry needs a value}"; shift 2 ;;
     --token)         TOKEN="${2:?--token needs a value}";       shift 2 ;;
     --join)          JOIN="${2:?--join needs a value}";         shift 2 ;;
+    --cf-access-id)     CF_ID="${2:?--cf-access-id needs a value}";         shift 2 ;;
+    --cf-access-secret) CF_SECRET="${2:?--cf-access-secret needs a value}"; shift 2 ;;
     --group)         GROUP="${2:?--group needs a value}";       shift 2 ;;
     --relay-id)      RELAY_ID="${2:?--relay-id needs a value}"; shift 2 ;;
     --no-service)    NO_SERVICE=1; shift ;;
@@ -214,6 +216,7 @@ CFG_ARGS=()
 [ -n "$TOKEN" ]    && CFG_ARGS+=(--token "$TOKEN")
 [ -n "$GROUP" ]    && CFG_ARGS+=(--group "$GROUP")
 [ -n "$RELAY_ID" ] && CFG_ARGS+=(--relay-id "$RELAY_ID")
+[ -n "$CF_ID" ]    && CFG_ARGS+=(--cf-access-id "$CF_ID" --cf-access-secret "$CF_SECRET")
 
 if [ ${#CFG_ARGS[@]} -gt 0 ]; then
   "$BINDIR/claude-mesh" configure "${CFG_ARGS[@]}" >/dev/null
