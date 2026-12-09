@@ -487,7 +487,16 @@ function createRegistry({ token = process.env.MESH_TOKEN || '', allowInsecure = 
     // --- guest keys: signed-in browser only, password to create -----------
     if (!guest && path0 === '/guests') {
       if (!who) return redirect('login');
-      const view = (extra = {}) => html(200, ui.guestsPage({ list: guests.list(), user: who.username, ...extra }));
+      // What a key can point at: live LAN sessions and declared roles.
+      const targets = () => ({
+        sessions: [...peers.values()].filter((p) => !p.guest)
+          .sort((a, b) => (b.named - a.named) || `${a.group}/${a.name}`.localeCompare(`${b.group}/${b.name}`))
+          .map((p) => ({ addr: `${p.group}/${p.name}`, named: !!p.named, role: p.role?.role || '', cwd: p.cwd || '', status: p.status || '' })),
+        roles: [...roles.values()].map((r) => ({ role: r.role, owns: r.owns || '',
+          holders: [...peers.values()].filter((p) => !p.guest && p.role?.role === r.role).length }))
+          .sort((a, b) => a.role.localeCompare(b.role)),
+      });
+      const view = (extra = {}) => html(200, ui.guestsPage({ list: guests.list(), user: who.username, targets: targets(), ...extra }));
       if (req.method === 'GET') return view();
       if (req.method !== 'POST') return html(405, 'method not allowed');
       const form = await readForm();
@@ -504,7 +513,8 @@ function createRegistry({ token = process.env.MESH_TOKEN || '', allowInsecure = 
       try {
         const made = guests.create({ label: form.label, target: form.target, docs: form.docs, days: form.days, by: who.username });
         console.log(`guest ${made.guest.id} CREATED by ${who.username} -> ${made.guest.target}, docs ${made.guest.docs}/`);
-        return view({ made });
+        // The Access service token is only put into the setup message shown now; never stored.
+        return view({ made, cf: { id: String(form.cfId || '').trim().slice(0, 200), secret: String(form.cfSecret || '').trim().slice(0, 200) } });
       } catch (e) { return view({ error: e.message, form }); }
     }
 

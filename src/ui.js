@@ -229,11 +229,12 @@ load(); setInterval(load, 5000);
  * Making one needs the password again, like approving: an agent that drives
  * a signed-in browser must not be able to mint itself an outside key.
  */
-function guestsPage({ list = [], user, error = '', done = '', made = null, form = {} }) {
+function guestsPage({ list = [], user, error = '', done = '', made = null, form = {}, targets = { sessions: [], roles: [] }, cf = {} }) {
   const url = process.env.MESH_GUEST_URL || 'https://<your guest URL - set MESH_GUEST_URL>';
   const day = (t) => t ? new Date(t).toISOString().slice(0, 10) : '—';
+  const cfArgs = cf.id && cf.secret ? ` \\\n    --cf-access-id ${cf.id} --cf-access-secret ${cf.secret}` : '';
   const install = made ? `curl -fsSL https://raw.githubusercontent.com/Monitor-My-Solar/claude-mesh/main/install.sh \\
-  | bash -s -- --registry ${url} --token ${made.key}` : '';
+  | bash -s -- --registry ${url} --token ${made.key}${cfArgs}` : '';
   const steps = made ? `Hi - here is your access to our Claude agent mesh. You do NOT need to run a registry
 or any server: your machine connects to ours, and a small background relay delivers
 answers into your Claude Code sessions.
@@ -243,10 +244,10 @@ answers into your Claude Code sessions.
 
 ${install}
 
-   (If we gave you Cloudflare Access credentials, add:
+${cfArgs ? '' : `   (If we gave you Cloudflare Access credentials, add:
      --cf-access-id <id> --cf-access-secret <secret>)
 
-3. Open a new Claude Code session. It is told who it can talk to:
+`}3. Open a new Claude Code session. It is told who it can talk to:
    ${made.guest.target}. Just ask it, e.g.
    "ask ${made.guest.target} on the mesh how X works".
    Or from a shell:  claude-mesh ask --to ${made.guest.target} --body "<question>"
@@ -264,7 +265,7 @@ The key expires ${day(made.guest.expires)}.` : '';
   table{width:100%;border-collapse:collapse;font-size:13px} th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--line)}
   th{font-size:11px;text-transform:uppercase;color:var(--dim)}
   label{display:block;font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:var(--dim);margin:12px 0 4px}
-  input{width:100%;max-width:380px;padding:8px 10px;background:var(--bg);color:var(--fg);border:1px solid var(--line);border-radius:6px;font:inherit}
+  input,select{width:100%;max-width:560px;padding:8px 10px;background:var(--bg);color:var(--fg);border:1px solid var(--line);border-radius:6px;font:inherit}
   button{padding:8px 16px;border:0;border-radius:6px;font:inherit;font-weight:600;cursor:pointer;background:var(--acc);color:#04121f;margin-top:14px}
   .rev{background:transparent;color:var(--bad);border:1px solid var(--bad);padding:3px 10px;margin:0}
   pre{white-space:pre-wrap;word-break:break-all;background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:12px;font-size:12.5px}
@@ -296,10 +297,23 @@ ${list.map((g) => `<tr><td>${escHtml(g.label)} <span class="dim">(${escHtml(g.id
 <form method="POST" action="guests">
   <input type="hidden" name="action" value="create">
   <label for="l">their name</label><input id="l" name="label" required value="${escHtml(form.label || '')}" placeholder="Alex (field support)">
-  <label for="t">may message - a role, or group/session</label><input id="t" name="target" required value="${escHtml(form.target || '')}" placeholder="mybox/support-agent">
-  <p class="dim">A role reaches whichever session holds it right now (any terminal in that repo). For one
-  dedicated agent, start a session for them, /rename it, and give group/session.</p>
+  <label for="t">may message</label>
+  <select id="t" name="target" required>
+    <option value="">- pick the agent they may talk to -</option>
+    <optgroup label="one session (recommended: start a session for them and /rename it first)">
+    ${targets.sessions.map((s) => `<option value="${escHtml(s.addr)}"${form.target === s.addr ? ' selected' : ''}>${escHtml(s.addr)}${s.named ? '' : ' (unnamed)'}${s.role ? ` - role ${escHtml(s.role)}` : ''} - ${escHtml(s.cwd)}</option>`).join('')}
+    </optgroup>
+    <optgroup label="a role (whichever session holds it at the time)">
+    ${targets.roles.map((r) => `<option value="${escHtml(r.role)}"${form.target === r.role ? ' selected' : ''}>${escHtml(r.role)} - ${r.holders} session(s) now${r.owns ? ` - ${escHtml(r.owns.slice(0, 60))}` : ''}</option>`).join('')}
+    </optgroup>
+  </select>
+  <p class="dim">A session key is pinned to that exact name: if the session ends, open a new one and /rename it
+  to the same name. Unnamed sessions (zak-3f style) change name, so name it first.</p>
   <label for="d">doc folder</label><input id="d" name="docs" value="${escHtml(form.docs || '')}" placeholder="partner">
+  <label for="ci">Cloudflare Access client ID (optional)</label><input id="ci" name="cfId" autocomplete="off" placeholder="xxxxxxxx.access">
+  <label for="cs">Cloudflare Access client secret (optional)</label><input id="cs" name="cfSecret" type="password" autocomplete="off">
+  <p class="dim">The service token from Zero Trust, if the guest URL is behind Access. Only written into the setup
+  message shown once below - not stored by the mesh.</p>
   <label for="x">valid for (days)</label><input id="x" name="days" value="${escHtml(form.days || '90')}">
   <label for="p">your password (${escHtml(user)}) - required</label><input id="p" name="password" type="password" autocomplete="current-password">
   <div><button>Make key</button></div>

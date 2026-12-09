@@ -214,7 +214,14 @@ test('dashboard: making a key needs a signed-in user and the password; revoking 
   const cookie = String(setup.headers.get('set-cookie')).split(';')[0];
   const wrong = await (await form('/guests', { action: 'create', label: 'Eve', target: 'fw', password: 'nope' }, cookie)).text();
   assert.ok(wrong.includes('Wrong password'));
-  const made = await (await form('/guests', { action: 'create', label: 'Eve', target: 'fw', docs: 'eve', password: 'correct horse 1' }, cookie)).text();
+  const page = await (await fetch(base + '/guests', { headers: { Cookie: cookie } })).text();
+  assert.ok(page.includes('<option value="g1/fwagent"'), 'live sessions must be offered as targets');
+  assert.ok(page.includes('<option value="fw"'), 'roles must be offered as targets');
+  assert.ok(!page.includes('<option value="guest-'), 'guest sessions must not be offered');
+  const made = await (await form('/guests', { action: 'create', label: 'Eve', target: 'fw', docs: 'eve', password: 'correct horse 1',
+    cfId: 'abc.access', cfSecret: 's3cret' }, cookie)).text();
+  assert.ok(made.includes('--cf-access-id abc.access --cf-access-secret s3cret'), 'Access token not put in the setup message');
+  assert.ok(!fs.readFileSync(process.env.MESH_GUESTS, 'utf8').includes('s3cret'), 'Access secret must not be stored');
   const key = made.match(/mg_eve_[A-Za-z0-9_-]+/)?.[0];
   assert.ok(key, 'key not shown');
   assert.ok(made.includes('do NOT need to run a registry'), 'setup must say no registry is needed');
