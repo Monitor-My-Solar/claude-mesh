@@ -27,6 +27,52 @@ const { slugName } = require('./docs.js');
 const sha = (s) => createHash('sha256').update(String(s)).digest('hex');
 const slugId = (v) => String(v ?? '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 24);
 
+/**
+ * Outbound rules: what the LAN may never send a guest. Checked by the registry
+ * on every message and doc write headed to a guest, so a confused or
+ * prompt-injected agent cannot get round them by trying harder.
+ */
+const PRESETS = {
+  // Firmware images, dumps and other binaries: long base64 / hex runs, raw bytes.
+  binary: { label: 'firmware / binary data (base64, hex dumps, raw bytes)', test: (t) =>
+    /[A-Za-z0-9+/]{160,}={0,2}/.test(t) ? 'a long base64 run (looks like a file or firmware image)'
+    : /[0-9a-fA-F]{128,}/.test(t) ? 'a long hex string (looks like a firmware or memory dump)'
+    : /(?:\b[0-9a-fA-F]{2}[ ,:]+){48,}/.test(t) ? 'a hex dump'
+    : /[\u0000-\u0008\u000e-\u001a]/.test(t) ? 'raw binary bytes' : '' },
+  // Modbus / inverter register numbers and addresses.
+  registers: { label: 'register numbers and addresses (reg 21, holding 40001, 0x15)', test: (t) =>
+    /\b(?:reg(?:ister)?s?|holding|input|coil|hr|ir|addr(?:ess)?|modbus)\b[^\n]{0,24}?(?:\b0x[0-9a-f]{1,4}\b|\b\d{1,5}\b)/i.test(t)
+      ? 'a register number or address'
+    : /\b0x[0-9a-f]{2,4}\b/i.test(t) ? 'a hex register/address value (0x..)' : '' },
+};
+
+/** "word or phrase" (case-insensitive) or "/regex/flags", one per line. */
+function compileBlock(lines) {
+  const out = [];
+  for (const raw of String(lines || '').split('\n').map((l) => l.trim()).filter(Boolean).slice(0, 30)) {
+    const m = /^\/(.+)\/([a-z]*)$/.exec(raw);
+    try {
+      const flags = (m?.[2] || '').replace(/[gyi]/g, '') + 'i';   // stateless, always case-insensitive
+      const re = m ? new RegExp(m[1], flags)
+                   : new RegExp(raw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
+      out.push({ src: raw.slice(0, 200), re });
+    } catch (e) { throw new Error(`bad block pattern ${raw}: ${e.message}`); }
+  }
+  return out;
+}
+
+/** Why `text` must not go to guest g, or '' if it may. */
+function blockedFor(g, text) {
+  const t = String(text ?? '');
+  for (const p of g.presets || []) { const why = PRESETS[p]?.test(t); if (why) return why; }
+  for (const b of compileBlock((g.block || []).join('\n'))) if (b.re.test(t)) return `blocked term ${b.src}`;
+  return '';
+}
+
+const cleanRules = (v) => String(v ?? '').replace(/\r/g, '').replace(/[\u0000-\u0008\u000b-\u001f]+/g, ' ').trim().slice(0, 2000);
+const cleanPresets = (v) => (Array.isArray(v) ? v : [v]).filter((p) => PRESETS[p]);
+const cleanBlock = (v) => compileBlock(Array.isArray(v) ? v.join('\n') : v).map((b) => b.src);
+
 function createGuests(file) {
   let db = { v: 1, guests: [] };
   try { const d = JSON.parse(fs.readFileSync(file, 'utf8')); if (Array.isArray(d.guests)) db = d; } catch {}
@@ -52,7 +98,7 @@ function createGuests(file) {
 
   return {
     /** Make a key. Returns {guest, key}; the key is never stored or shown again. */
-    create({ label, target, docs, days = 90, by }) {
+    create({ label, target, docs, days = 90, by, rules = '', presets = ['binary'], block = '' }) {
       const base = slugId(label);
       if (!base) throw new Error('give the guest a name (letters and digits)');
       const t = cleanTarget(target);
@@ -67,6 +113,7 @@ function createGuests(file) {
         id, label: String(label).replace(/[\u0000-\u001f]+/g, ' ').trim().slice(0, 60), target: t, docs: d,
         hash: sha(secret), createdAt: Date.now(), createdBy: by || '', expires: Date.now() + ttl * 86_400_000,
         revoked: false, lastSeen: 0,
+        rules: cleanRules(rules), presets: cleanPresets(presets), block: cleanBlock(block),
       };
       db.guests.push(guest);
       save();
@@ -83,6 +130,16 @@ function createGuests(file) {
       const a = Buffer.from(sha(m[2])), b = Buffer.from(g.hash);
       if (a.length !== b.length || !timingSafeEqual(a, b)) return null;
       if (Date.now() - g.lastSeen > 60_000) { g.lastSeen = Date.now(); try { save(); } catch {} }
+      return g;
+    },
+
+    /** Change a key's rules and blocks (not its target or folder: make a new key for that). */
+    setRules(id, { rules, presets, block }) {
+      const g = find(id);
+      if (!g) return null;
+      const b = cleanBlock(block);        // throws on a bad pattern, before anything changes
+      g.rules = cleanRules(rules); g.presets = cleanPresets(presets); g.block = b;
+      save();
       return g;
     },
 
@@ -126,4 +183,4 @@ function nameOf(g, raw) {
   return n.startsWith(`${g.id}-`) ? n : `${g.id}-${n}`;
 }
 
-module.exports = { createGuests, docAllowed, patternAllowed, groupOf, relayOf, nameOf };
+module.exports = { createGuests, docAllowed, patternAllowed, groupOf, relayOf, nameOf, blockedFor, PRESETS };

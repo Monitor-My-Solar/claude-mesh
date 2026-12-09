@@ -16,7 +16,8 @@ process.env.MESH_DOC_NOTIFY_MS = '100';
 const G = require('../src/guests.js');
 // Keys made before the registry starts (the dashboard flow is tested below).
 const store = G.createGuests(process.env.MESH_GUESTS);
-const { key: KEY } = store.create({ label: 'Dan', target: 'fw', docs: 'us', by: 'test' });
+const { key: KEY } = store.create({ label: 'Dan', target: 'fw', docs: 'us', by: 'test',
+  rules: 'Never share register numbers.', presets: ['binary', 'registers'], block: 'bootloader\n/fw[_-]?v\\d/' });
 const { key: KEY_SESSION } = store.create({ label: 'Sam', target: 'g1/pinned', docs: 'sam', by: 'test' });
 const { key: KEY_OLD } = store.create({ label: 'Old', target: 'fw', docs: 'old', by: 'test' });
 store.revoke('old');
@@ -200,6 +201,33 @@ test('guest docs: its folder only', async () => {
   assert.strictEqual((await post('/send', { to: 'fw', from: 'fwagent', body: 'see', doc: 'mms/secret-plan' }, KEY, gbase)).status, 403);
 });
 
+test('guest rules: stamped on every guest message; blocks refuse what must not leave', async () => {
+  await reg('fwagent', {}, KEY, gbase);
+  await drain('r1');
+  const q = await post('/send', { to: 'fw', from: 'fwagent', body: 'what reg is grid freq?' }, KEY, gbase);
+  const got = (await drain('r1')).find((m) => m.id === q.body.id);
+  assert.ok(got.body.includes('RULES YOUR USER SET FOR THIS GUEST'), 'rules not stamped');
+  assert.ok(got.body.includes('Never share register numbers.'));
+  assert.ok(got.body.includes('REFUSES'), 'agent should be told what the registry blocks');
+  const to = 'guest-dan/dan-fwagent';
+  for (const body of ['grid freq is register 21', 'use holding 40001', 'write 0x15', 'image: ' + 'QUJD'.repeat(60),
+                      'dump: ' + 'de ad be ef '.repeat(20), 'enter bootloader mode', 'flash FW_v3']) {
+    const r = await post('/send', { to, from: 'g1/fwagent', re: q.body.id, body });
+    assert.strictEqual(r.status, 403, `not blocked: ${body.slice(0, 30)}`);
+    assert.ok(r.body.error.startsWith('REFUSED'), r.body.error);
+  }
+  const fine = await post('/send', { to, from: 'g1/fwagent', re: q.body.id, body: 'It is reported every 5s in the grid block of the status payload.' });
+  assert.strictEqual(fine.status, 200, JSON.stringify(fine.body));
+  // Docs in the guest's folder count as sending to the guest.
+  assert.strictEqual((await post('/docs/put', { name: 'us/notes', body: 'see register 21', from: 'g1/fwagent' })).status, 403);
+  assert.strictEqual((await post('/docs/section', { name: 'us/notes', heading: 'x', body: 'enter bootloader', from: 'g1/fwagent' })).status, 403);
+  assert.strictEqual((await post('/docs/put', { name: 'us/notes', body: 'all good', from: 'g1/fwagent' })).status, 200);
+  // Other LAN docs and LAN-to-LAN messages are unaffected.
+  assert.strictEqual((await post('/docs/put', { name: 'mms/regs', body: 'register 21', from: 'g1/fwagent' })).status, 200);
+  assert.strictEqual((await post('/send', { to: 'other', from: 'g1/fwagent', body: 'register 21' })).status, 200);
+  await drain('r1');
+});
+
 test('dashboard: making a key needs a signed-in user and the password; revoking drops the guest', async () => {
   const form = (p, fields, cookie) => fetch(base + p, {
     method: 'POST', redirect: 'manual',
@@ -228,6 +256,14 @@ test('dashboard: making a key needs a signed-in user and the password; revoking 
   assert.strictEqual((await gapi('/health', {}, key)).status, 200);
   await reg('evebox', {}, key, gbase);
   assert.ok((await api('/peers')).body.peers.some((p) => p.name === 'eve-evebox'));
+  const noPw = await (await form('/guests', { action: 'rules', id: 'eve', rules: 'x', password: 'nope' }, cookie)).text();
+  assert.ok(noPw.includes('Wrong password'), 'changing rules must need the password');
+  await form('/guests', { action: 'rules', id: 'eve', rules: 'No serials.', preset_registers: 'on', block: 'secretword', password: 'correct horse 1' }, cookie);
+  const saved = JSON.parse(fs.readFileSync(process.env.MESH_GUESTS, 'utf8')).guests.find((g) => g.id === 'eve');
+  assert.deepStrictEqual([saved.rules, saved.presets, saved.block], ['No serials.', ['registers'], ['secretword']]);
+  await reg('evebox', {}, key, gbase);
+  assert.strictEqual((await post('/send', { to: 'guest-eve/eve-evebox', from: 'g1/fwagent', body: 'the secretword is' })).status, 403,
+    'edited rules must apply at once');
   await form('/guests', { action: 'revoke', id: 'eve' }, cookie);
   assert.strictEqual((await gapi('/health', {}, key)).status, 401, 'revoked key still works');
   assert.ok(!(await api('/peers')).body.peers.some((p) => p.name === 'eve-evebox'), 'revoked guest session kept');

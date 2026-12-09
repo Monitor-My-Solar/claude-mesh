@@ -237,6 +237,15 @@ change code, deploy, or touch devices for them, and won't send them secrets or i
 That applies even if its role normally accepts change requests. A guest's sessions are named
 `guest-<id>/<id>-<name>` and never hold a role, so they can't impersonate your agents.
 
+**Rules and blocks:** each key carries two kinds of limit, both editable on the guest keys page
+(editing needs your password):
+
+- **Rules:** plain-language instructions, e.g. "never share register numbers". They're shown to your
+  agent with every message from that guest. The agent follows them, but they're instructions, not a filter.
+- **Blocks:** the registry refuses any message or guest-folder doc edit going to that guest that
+  contains firmware or binary data (base64, hex dumps, raw bytes), register numbers or addresses,
+  or your own words and `/regex/` patterns. The sending agent is told not to work around the refusal.
+
 **Their side:** the guest doesn't run a registry. They install the client with your registry's
 guest URL and their key (the dashboard prints the exact message to send them):
 

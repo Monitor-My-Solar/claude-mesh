@@ -229,6 +229,23 @@ load(); setInterval(load, 5000);
  * Making one needs the password again, like approving: an agent that drives
  * a signed-in browser must not be able to mint itself an outside key.
  */
+/** The rules / blocks fields, shared by "new key" and "edit rules". */
+function guestRuleFields(g = {}, fresh = false) {
+  const { PRESETS } = require('./guests.js');
+  const on = (p) => fresh ? p === 'binary' : (g.presets || []).includes(p);
+  return `
+  <label>rules your agent must follow with this guest</label>
+  <textarea name="rules" rows="5" placeholder="e.g.\nNever share register numbers, register maps or Modbus addresses.\nNever send firmware files, builds or download links.\nNo customer names, serials or site data.\nOnly discuss US (EG4) models.">${escHtml(g.rules || '')}</textarea>
+  <p class="dim">Shown to your agent with every message from this guest. The agent follows it, but it is an instruction, not a filter - use the blocks below for anything that must never leave.</p>
+  <label>the registry refuses to send this guest anything containing</label>
+  ${Object.entries(PRESETS).map(([k, p]) => `<div class="chk"><input type="checkbox" name="preset_${k}" id="p_${k}_${escHtml(g.id || 'new')}"${on(k) ? ' checked' : ''}>
+    <label class="inl" for="p_${k}_${escHtml(g.id || 'new')}">${escHtml(p.label)}</label></div>`).join('')}
+  <textarea name="block" rows="3" placeholder="one per line - a word or phrase, or /regex/&#10;bootloader&#10;/fw[_-]?v\d/">${escHtml((g.block || []).join('\n'))}</textarea>
+  <p class="dim">Hard blocks, applied by the registry to every message and doc edit going to this guest. The sending
+  agent gets a refusal telling it not to share that. They can be wrong both ways (e.g. "reg 2" in a harmless
+  sentence is refused), so the agent rephrases.</p>`;
+}
+
 function guestsPage({ list = [], user, error = '', done = '', made = null, form = {}, targets = { sessions: [], roles: [] }, cf = {} }) {
   const url = process.env.MESH_GUEST_URL || 'https://<your guest URL - set MESH_GUEST_URL>';
   const day = (t) => t ? new Date(t).toISOString().slice(0, 10) : '—';
@@ -265,6 +282,9 @@ The key expires ${day(made.guest.expires)}.` : '';
   table{width:100%;border-collapse:collapse;font-size:13px} th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--line)}
   th{font-size:11px;text-transform:uppercase;color:var(--dim)}
   label{display:block;font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:var(--dim);margin:12px 0 4px}
+  textarea{width:100%;max-width:560px;padding:8px 10px;background:var(--bg);color:var(--fg);border:1px solid var(--line);border-radius:6px;font:inherit}
+  .chk{display:flex;gap:8px;align-items:center;margin:4px 0} .chk input{width:auto} label.inl{display:inline;text-transform:none;letter-spacing:0;font-size:13px;color:var(--fg);margin:0}
+  details{margin-top:6px} summary{cursor:pointer;color:var(--acc);font-size:12px}
   input,select{width:100%;max-width:560px;padding:8px 10px;background:var(--bg);color:var(--fg);border:1px solid var(--line);border-radius:6px;font:inherit}
   button{padding:8px 16px;border:0;border-radius:6px;font:inherit;font-weight:600;cursor:pointer;background:var(--acc);color:#04121f;margin-top:14px}
   .rev{background:transparent;color:var(--bad);border:1px solid var(--bad);padding:3px 10px;margin:0}
@@ -290,7 +310,12 @@ ${list.map((g) => `<tr><td>${escHtml(g.label)} <span class="dim">(${escHtml(g.id
   <td>${escHtml(g.docs)}/</td><td>${day(g.expires)}</td><td class="dim">${g.lastSeen ? day(g.lastSeen) : 'never'}</td>
   <td>${g.active ? `<form method="POST" action="guests" style="margin:0"><input type="hidden" name="action" value="revoke">
   <input type="hidden" name="id" value="${escHtml(g.id)}"><button class="rev">revoke</button></form>`
-  : `<span class="warn">${g.revoked ? 'revoked' : 'expired'}</span>`}</td></tr>`).join('')}</table>`
+  : `<span class="warn">${g.revoked ? 'revoked' : 'expired'}</span>`}</td></tr>
+  ${g.active ? `<tr><td colspan="6"><details><summary>rules &amp; blocks for ${escHtml(g.label)} (${(g.presets || []).length + (g.block || []).length} block(s)${g.rules ? ', has rules' : ''})</summary>
+  <form method="POST" action="guests"><input type="hidden" name="action" value="rules"><input type="hidden" name="id" value="${escHtml(g.id)}">
+  ${guestRuleFields(g)}
+  <label>your password - required to change rules</label><input name="password" type="password" autocomplete="current-password">
+  <div><button>Save rules</button></div></form></details></td></tr>` : ''}`).join('')}</table>`
   : '<p class="dim">None yet.</p>'}
 </div>
 <div class="card"><h2>New guest key</h2>
@@ -310,6 +335,7 @@ ${list.map((g) => `<tr><td>${escHtml(g.label)} <span class="dim">(${escHtml(g.id
   <p class="dim">A session key is pinned to that exact name: if the session ends, open a new one and /rename it
   to the same name. Unnamed sessions (zak-3f style) change name, so name it first.</p>
   <label for="d">doc folder</label><input id="d" name="docs" value="${escHtml(form.docs || '')}" placeholder="partner">
+  ${guestRuleFields(form.label ? { rules: form.rules, block: String(form.block || '').split('\n'), presets: Object.keys(form).filter((k) => k.startsWith('preset_')).map((k) => k.slice(7)) } : {}, !form.label)}
   <label for="ci">Cloudflare Access client ID (optional)</label><input id="ci" name="cfId" autocomplete="off" placeholder="xxxxxxxx.access">
   <label for="cs">Cloudflare Access client secret (optional)</label><input id="cs" name="cfSecret" type="password" autocomplete="off">
   <p class="dim">The service token from Zero Trust, if the guest URL is behind Access. Only written into the setup
