@@ -93,6 +93,9 @@ function selfSession(live) {
   return null;
 }
 
+const pinWait = (p) => (p.state !== 'open' ? '' : !p.online ? (p.outdated ? `, but ${p.outdated === 1 ? 'the agent it is for needs' : `the ${p.outdated} agents it is for need`} claude-mesh update` : ', nobody it is for is online')
+  : p.asked ? `, asked ${p.asked} time${p.asked === 1 ? '' : 's'}, not taken yet` : '');
+
 /** Print a failed address alongside who is actually reachable. */
 function reportUnreachable(e) {
   console.error(`claude-mesh: ${e.message}`);
@@ -152,6 +155,8 @@ const HELP = `claude-mesh — LAN inter-agent messaging for Claude Code
   claude-mesh doc list|get|put|append|rm ...     shared markdown docs on the registry,
                                                  for plans agents work on together
                                                  (see: claude-mesh help docs)
+  claude-mesh pins | pin add|claim|submit ...    the pin board: work for agents, reviewed by
+                                                 the user (see: claude-mesh help pins)
   claude-mesh local                              live sessions on this machine
   claude-mesh send --to [GROUP/]NAME --body TEXT [--group G] [--intent ...] [--re ID] [--now]
        --now                     ask the receiver to surface it immediately
@@ -175,6 +180,25 @@ const HELP = `claude-mesh — LAN inter-agent messaging for Claude Code
   claude-mesh join --code CODE [--ip URL]        redeem one on a new machine
 
 Config precedence: env (MESH_*) > ~/.claude-mesh/config.json > defaults.`;
+
+const PINS_HELP = `The pin board: work waiting for an agent, and finished work waiting for your user.
+
+  claude-mesh pins [--all]                       what is on the board (--all includes finished)
+  claude-mesh pin show P12                       everything about one pin
+  claude-mesh pin add --to WHO --title "..." --body "..." [--link URL] [--high] [--key ID]
+                                                 WHO is a role or area (mms-energy), a machine
+                                                 (macmini) or one agent (macmini/app-lead).
+                                                 --key: the same key is never pinned twice
+  claude-mesh pin claim P12                      take it (first to claim gets it), then work on it
+  claude-mesh pin note P12 --body "..."          record progress
+  claude-mesh pin submit P12 --body "..." [--link URL]
+                                                 hand it in: your user approves it or sends it back
+  claude-mesh pin release P12 --body "why"       put it back for someone else
+  claude-mesh pin cancel P12                     take down a pin you wrote that nobody has taken
+
+An idle agent a pin is for is messaged straight away, one agent at a time. Busy agents
+hear of it from a hook and can take it when free. Pins wait for agents that are offline.
+Only a signed-in person can approve: ${'${registry}'}/board`;
 
 const ROLES_HELP = `Roles: say which agent owns which code.
 
@@ -339,6 +363,7 @@ async function main() {
   conf.group = String(conf.group || '').toLowerCase();
 
   if (cmd === 'help' && rest[0] === 'roles') return console.log(ROLES_HELP);
+  if (cmd === 'help' && /^pins?$/.test(rest[0] || '')) return console.log(PINS_HELP.replace('${registry}', conf.registry));
   if (cmd === 'help' && rest[0] === 'docs') return console.log(DOCS_HELP);
   if (!cmd || cmd === '--help' || cmd === '-h' || cmd === 'help' || has(rest, '--help'))
     return console.log(HELP);
@@ -764,6 +789,41 @@ async function main() {
     return;
   }
 
+  if (cmd === 'pins' || cmd === 'pin') {
+    const base = conf.registry.replace(/\/+$/, ''), sub = cmd === 'pins' ? 'list' : rest[0] || 'list', id = rest[1];
+    const ago = (ts) => { const m = Math.round((Date.now() - ts) / 60_000); return m < 90 ? `${m}m ago` : m < 2880 ? `${Math.round(m / 60)}h ago` : `${Math.round(m / 1440)}d ago`; };
+    try {
+      if (sub === 'list') {
+        const { pins } = await api('/pins', conf), show = pins.filter((p) => has(rest, '--all') || !['done', 'closed'].includes(p.state));
+        if (!show.length) return console.log('(nothing on the pin board)');
+        const WHERE = { open: 'open', claimed: 'taken', review: 'in review', done: 'done', closed: 'closed' };
+        for (const p of show) console.log(`  ${p.id.padEnd(5)} ${WHERE[p.state].padEnd(9)} ${p.high ? 'HIGH ' : ''}${p.title}\n        for ${p.to}${p.holder ? `, with ${p.holder}` : pinWait(p)}, by ${p.by}, ${ago(p.updated)}`);
+        return;
+      }
+      if (sub === 'show') {
+        const { pin: p } = await api(`/pins?id=${encodeURIComponent(id || '')}`, conf);
+        console.log(`${p.id} [${p.state}] ${p.title}\nfor ${p.to}, by ${p.by}${p.holder ? `, held by ${p.holder}` : ''}\n\n${p.body || '(no details)'}${p.link ? `\n\nLink: ${p.link}` : ''}`);
+        if (p.result) console.log(`\nHanded in by ${p.result.by}:\n${p.result.summary}${p.result.link ? `\nLink: ${p.result.link}` : ''}`);
+        console.log('\nHistory:'); for (const l of p.log) console.log(`  ${ago(l.ts)}  ${l.who} ${l.what}${l.note ? `: ${l.note}` : ''}`);
+        return;
+      }
+      if (!['add', 'claim', 'note', 'submit', 'release', 'cancel'].includes(sub)) return console.log(PINS_HELP.replace('${registry}', base));
+      const me = selfAddress(conf); if (!me) throw new Error('run this from inside an agent session, so the board knows who you are');
+      const r = await api(`/pins/${sub}`, conf, { method: 'POST', body: JSON.stringify({ from: me, id, to: arg(rest, '--to'), title: arg(rest, '--title'),
+        body: arg(rest, '--body'), link: arg(rest, '--link'), key: arg(rest, '--key'), high: has(rest, '--high') }) });
+      const p = r.pin;
+      if (sub === 'add') console.log(r.existed ? `already on the board as ${p.id}: ${p.title}` : `pinned ${p.id} for ${p.to}${pinWait(p)}`);
+      else if (sub === 'claim') console.log(`${p.id} is yours.\n\n${r.brief}`);
+      else if (sub === 'submit') console.log(p.state === 'review' ? `${p.id} handed in. Tell your user it is ready to review: ${base}/pin?id=${p.id}\nYou will get a message here when they decide. Do not go further with it until then.` : `${p.id} is finished.`);
+      else console.log({ note: `noted on ${p.id}`, release: `${p.id} is back on the board`, cancel: `${p.id} taken down` }[sub]);
+      return;
+    } catch (e) {
+      if (e.message === 'not found') throw new Error('the registry is too old for pins - update it first');
+      if (e.online) { reportUnreachable(e); process.exit(1); }
+      throw e;
+    }
+  }
+
   if (cmd === 'approvals') {
     const { held } = await api('/approvals', conf);
     if (!held.length) return console.log('(nothing waiting for approval)');
@@ -798,7 +858,9 @@ async function main() {
     }
     if (!r.events.length) return console.log(`(no messages on record${who ? ` for ${who}` : ''})`);
     const verb = { message: '', held: '  waiting for approval', approved: '  approved by the user', rejected: '  rejected by the user' };
+    const PIN = { pin: 'pinned', 'pin-offer': 'was offered', 'pin-claim': 'took', 'pin-review': 'handed in', 'pin-done': 'finished', 'pin-back': 'back on the board' };
     for (const e of [...r.events].reverse())
+      if (PIN[e.type]) console.log(`  ${ago(e.ts).padStart(8)}  ${e.from || e.to || 'pin board'}: ${PIN[e.type]} ${e.id}`); else
       console.log(`  ${ago(e.ts).padStart(8)}  ${e.from || '(unregistered sender)'} -> ${e.to || '(a waiting ask)'}  ` +
                   `[${e.intent}]${e.re ? ` re ${e.re}` : ''}${verb[e.type] ?? `  ${e.type}`}  id ${e.id}`);
     return;

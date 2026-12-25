@@ -236,7 +236,7 @@ function envelopeFor(raw) {
          ...(m.intent === 'reply-needed'
            ? ['The sender is probably blocked waiting for this answer: reply before doing other work.']
            : [])]
-      : [m.intent === 'doc-update' || m.intent === 'approval'
+      : [['doc-update', 'approval', 'pin'].includes(m.intent)
           ? 'REPLY: (automatic notice from the mesh - no reply needed)'
           : 'REPLY: (sent from a plain shell, not an agent session - there is nobody to reply to)']),
   ].join('\n');
@@ -286,6 +286,23 @@ async function pump() {
   }
 }
 
+/**
+ * Keep this machine's list of pins its sessions could take, for the pin-check
+ * hook. No file when there is nothing, so that hook costs nothing.
+ */
+const PINS_FILE = require('path').join(require('./config.js').DIR, 'pins.json');
+let pinsRetry = 0;
+async function syncPins() {
+  if (Date.now() < pinsRetry) return;
+  const fs = require('fs');
+  let sessions = {};
+  try { sessions = (await api(`/pins?relay=${encodeURIComponent(RELAY_ID)}`)).sessions || {}; }
+  catch (e) { if (/-> 40[34]/.test(e.message)) pinsRetry = Date.now() + 10 * 60_000; else return; }   // an older registry, or a guest key
+  if (!Object.keys(sessions).length) { try { fs.unlinkSync(PINS_FILE); } catch {} return; }
+  const tmp = `${PINS_FILE}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify({ at: Date.now(), sessions }), { mode: 0o600 }); fs.renameSync(tmp, PINS_FILE);
+}
+
 async function main() {
   console.log(`[relay] ${RELAY_ID} -> ${REGISTRY} (group ${GROUP})`);
   await refreshLocal();
@@ -296,7 +313,7 @@ async function main() {
   // routes we deliver to. Running only announce() left every relay registering
   // once at startup and then ageing into staleness forever.
   setInterval(() => {
-    refreshLocal().then(announce).catch((e) => console.error('[relay] refresh failed:', e.message));
+    refreshLocal().then(announce).then(syncPins).catch((e) => console.error('[relay] refresh failed:', e.message));
   }, 15_000);
   let backoff = 1000;
   for (;;) {
@@ -315,4 +332,4 @@ async function main() {
 }
 
 if (require.main === module) main();
-module.exports = { main, announce, pump, sessionName, envelopeFor };
+module.exports = { main, announce, pump, sessionName, envelopeFor, syncPins };

@@ -107,6 +107,74 @@ ${done ? `<h1 class="ok">${escHtml(done)}</h1>` : !h ? '<h1>No such request</h1>
 </div></div></body></html>`;
 }
 
+const BOARD_CSS = `${SHELL_CSS}
+  a{color:var(--acc)} .dim{color:var(--dim);font-size:12px} .wrap{max-width:1240px;margin:0 auto;padding:20px 16px 60px}
+  .top{display:flex;gap:16px;align-items:baseline;flex-wrap:wrap} h1{font-size:18px;margin:0} h2{font-size:14px;margin:0 0 10px}
+  .cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:16px;margin-top:18px;align-items:start}
+  .pin{display:block;background:var(--card);border:1px solid var(--line);border-radius:8px;padding:11px 13px;margin-bottom:9px;color:inherit;text-decoration:none;overflow-wrap:anywhere}
+  .pin:hover,.pin:focus-visible{border-color:var(--acc)} .pin b{display:block;font-weight:600;margin-bottom:3px} .rev .pin{border-color:var(--warn)} .high{color:var(--bad)}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:20px;margin-top:16px;overflow-wrap:anywhere}
+  label{display:block;font-size:12px;color:var(--dim);margin:12px 0 4px} label.tick{display:inline-flex;gap:7px;align-items:center;margin-right:18px;color:var(--fg);font-size:13px}
+  input:not([type=checkbox]),textarea{width:100%;padding:9px 10px;background:var(--bg);color:var(--fg);border:1px solid var(--line);border-radius:6px;font:inherit} textarea{min-height:110px;resize:vertical}
+  .two{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:0 16px} .row{display:flex;gap:10px;flex-wrap:wrap;margin-top:16px}
+  button{padding:9px 16px;border-radius:6px;font:inherit;font-weight:600;cursor:pointer;background:transparent;color:var(--fg);border:1px solid var(--line)}
+  .yes{background:var(--ok);color:#04121f;border-color:var(--ok)} .no{color:var(--bad);border-color:var(--bad)} .err{color:var(--bad);margin-top:12px}
+  pre{white-space:pre-wrap;overflow-wrap:anywhere;background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:12px;margin:8px 0;font:inherit;font-size:13px}
+  ol{padding-left:18px;margin:8px 0} li{margin-bottom:8px} summary{cursor:pointer;font-weight:600}`;
+const agoText = (ts) => { const m = Math.round((Date.now() - ts) / 60_000); return m < 1 ? 'just now' : m < 90 ? `${m} min ago` : m < 2880 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} days ago`; };
+const shell = (title, body, refresh = false) => `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>${escHtml(title)}</title><style>${BOARD_CSS}</style></head><body><div class="wrap">${body}</div>${refresh ? `<script>
+// Refresh the lists, but never while someone is writing a pin.
+setInterval(async () => { if (document.hidden || document.querySelector('details[open]')) return;
+  try { const t = await (await fetch('board')).text(), n = new DOMParser().parseFromString(t, 'text/html').querySelector('.cols'); if (n) document.querySelector('.cols').replaceWith(n); } catch {} }, 8000);
+</script>` : ''}</body></html>`;
+
+const pinWait = (p) => (p.state !== 'open' ? '' : !p.online ? (p.outdated ? `, but ${p.outdated === 1 ? 'the agent it is for needs' : `the ${p.outdated} agents it is for need`} claude-mesh update` : ', nobody it is for is online')
+  : p.asked ? `, asked ${p.asked} time${p.asked === 1 ? '' : 's'}, not taken yet` : '');
+
+/** The pin board and the review board, side by side. */
+function boardPage({ pins, user, held = 0, targets, error = '', form = {} }) {
+  const card = (p) => `<a class="pin" href="pin?id=${escHtml(p.id)}"><b>${p.high ? '<span class="high">High: </span>' : ''}${escHtml(p.title)}</b>
+    <span class="dim">${escHtml(p.id)}, for ${escHtml(p.to)}${p.holder ? `, with ${escHtml(p.holder)}` : pinWait(p)}. ${agoText(p.updated)}</span></a>`;
+  const col = (name, states, empty, cls = '', max = 100) => { const l = pins.filter((p) => states.includes(p.state)); return `<section class="${cls}"><h2>${name}${l.length ? ` (${l.length})` : ''}</h2>${l.slice(0, max).map(card).join('') || `<p class="dim">${empty}</p>`}</section>`; };
+  const opt = (l) => l.map((v) => `<option value="${escHtml(v)}">`).join('');
+  return shell('Pin board', `<div class="top"><h1>Pin board</h1><a class="dim" href=".">Mesh dashboard</a>${held ? `<a class="dim" href=".">${held} message${held === 1 ? '' : 's'} also waiting for approval</a>` : ''}</div>
+<details class="card" ${error ? 'open' : ''}><summary>Pin something new</summary>
+<form method="POST" action="board">
+  <div class="two"><div><label for="to">Who is it for? A role, a machine, or machine/agent</label><input id="to" name="to" list="who" required value="${escHtml(form.to)}">
+    <datalist id="who">${opt(targets.roles)}${opt(targets.groups)}${opt(targets.agents)}</datalist></div>
+  <div><label for="t">Title</label><input id="t" name="title" maxlength="140" required value="${escHtml(form.title)}"></div></div>
+  <label for="b">What needs doing</label><textarea id="b" name="body" maxlength="6000">${escHtml(form.body)}</textarea>
+  <label for="l">Link (optional)</label><input id="l" name="link" type="url" value="${escHtml(form.link)}">
+  <p><label class="tick"><input type="checkbox" name="high" ${form.high ? 'checked' : ''}> High priority</label><label class="tick"><input type="checkbox" name="noReview" ${form.noReview ? 'checked' : ''}> No review needed when it is done</label></p>
+  <label for="p">Your password (${escHtml(user)}). The agent is told this came from you</label><input id="p" name="password" type="password" autocomplete="current-password" required>
+  <div class="row"><button class="yes">Pin it</button></div>${error ? `<div class="err" role="alert">${escHtml(error)}</div>` : ''}
+</form></details>
+<div class="cols">${col('Needs your review', ['review'], 'Nothing to review.', 'rev')}${col('Waiting for an agent', ['open'], 'Nothing pinned.')}${col('Being worked on', ['claimed'], 'Nobody has a pin right now.')}${col('Finished', ['done', 'closed'], 'Nothing yet.', '', 12)}</div>`, true);
+}
+
+/** One pin: what was asked, what came back, and the decision. */
+function pinPage({ pin: p, user, error = '', form = {} }) {
+  if (!p) return shell('No such pin', '<h1>No such pin</h1><p class="dim">It may have been finished more than 30 days ago.</p><a href="board">Pin board</a>');
+  const STATE = { open: 'Waiting for an agent', claimed: `Being worked on by ${p.holder}`, review: 'Needs your review', done: 'Finished', closed: 'Closed' };
+  const link = (u) => (u ? `<p><a href="${escHtml(u)}" target="_blank" rel="noopener noreferrer">${escHtml(u)}</a></p>` : '');
+  const live = ['open', 'claimed', 'review'].includes(p.state), rev = p.state === 'review';
+  return shell(`${p.id} ${p.title}`, `<a class="dim" href="board">Pin board</a>
+<div class="card"><h1>${p.high ? '<span class="high">High: </span>' : ''}${escHtml(p.title)}</h1>
+  <p class="dim">${escHtml(p.id)}. ${escHtml(STATE[p.state] || p.state)}. For ${escHtml(p.to)}, written by ${escHtml(p.by)}${p.origin === 'agent' ? ' (an agent)' : ''} ${agoText(p.created)}</p>
+  <pre>${escHtml(p.body || 'No details.')}</pre>${link(p.link)}</div>
+${p.result ? `<div class="card"><h2>What ${escHtml(p.result.by)} handed in ${agoText(p.result.ts)}</h2><pre>${escHtml(p.result.summary)}</pre>${link(p.result.link)}</div>` : ''}
+${live ? `<form class="card" method="POST" action="pin"><h2>${rev ? 'Your decision' : 'Close this pin'}</h2><input type="hidden" name="id" value="${escHtml(p.id)}">
+  ${rev ? '<p class="dim">Approving tells the agent to go ahead with exactly what is written above, and nothing more.</p>' : ''}
+  ${rev && !p.holderOnline ? `<p class="err">${escHtml(p.holder)} is not online, so you can’t approve this yet. Sending it back lets another agent take it.</p>` : ''}
+  <label for="n">Note to the agent${rev ? ' (needed if you send it back)' : ' (optional)'}</label><textarea id="n" name="note" maxlength="2000">${escHtml(form.note)}</textarea>
+  <label for="p">Your password (${escHtml(user)})</label><input id="p" name="password" type="password" autocomplete="current-password" required>
+  <div class="row">${rev ? '<button class="yes" name="decision" value="approve">Approve</button><button name="decision" value="back">Send back</button>' : ''}<button class="no" name="decision" value="close">Close without finishing</button></div>
+  ${error ? `<div class="err" role="alert">${escHtml(error)}</div>` : ''}</form>` : ''}
+<div class="card"><h2>History</h2><ol>${p.log.map((l) => `<li>${escHtml(l.who)} ${escHtml(l.what)} <span class="dim">${agoText(l.ts)}</span>${l.note ? `<pre>${escHtml(l.note)}</pre>` : ''}</li>`).join('')}</ol></div>`);
+}
+
 function page(token) {
   return `<!doctype html>
 <html lang="en"><head>
@@ -148,7 +216,7 @@ function page(token) {
 <header>
   <h1>claude-mesh</h1>
   <span class="dim" id="meta">loading…</span>
-  <span style="margin-left:auto"><a class="dim" href="guests">guest keys</a> · <a class="dim" href="logout">sign out</a></span>
+  <span style="margin-left:auto"><a class="dim" href="board">pin board<span id="nrev"></span></a> · <a class="dim" href="guests">guest keys</a> · <a class="dim" href="logout">sign out</a></span>
 </header>
 <main id="out"></main>
 <script>
@@ -166,6 +234,8 @@ async function load(){
       fetch('docs', {headers:h}).then(r=>r.json()).then(d=>d.docs||[]).catch(()=>[]),
     ]);
     approvals = await fetch('approvals', {headers:h}).then(r=>r.json()).then(d=>d.held||[]).catch(()=>[]);
+    const nr = await fetch('pins', {headers:h}).then(r=>r.json()).then(d=>(d.pins||[]).filter(p=>p.state==='review').length).catch(()=>0);
+    document.getElementById('nrev').textContent = nr ? ' (' + nr + ' to review)' : '';
   } catch(e){ document.getElementById('meta').textContent = 'registry unreachable'; return; }
 
   // The newest version anyone reports is treated as current, so machines that
@@ -348,4 +418,4 @@ ${list.map((g) => `<tr><td>${escHtml(g.label)} <span class="dim">(${escHtml(g.id
 </div></body></html>`;
 }
 
-module.exports = { page, loginPage, approvePage, guestsPage };
+module.exports = { page, loginPage, approvePage, guestsPage, boardPage, pinPage };

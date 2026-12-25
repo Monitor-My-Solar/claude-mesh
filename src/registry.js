@@ -17,6 +17,7 @@ const { normalize: normalizeRole } = require('./role.js');
 const { createStore, slugName, MAX_DOC } = require('./docs.js');
 const { createDocSubs } = require('./docsub.js');
 const G = require('./guests.js');
+const { createPins } = require('./pins.js');
 
 /** What a guest key may call; everything else is refused before any handler. */
 const GUEST_ROUTES = new Set([
@@ -46,10 +47,10 @@ const GUEST_NOTICE = (g) =>
 /** A sender-controlled header field as one plain line (see relay envelopeFor). */
 const oneLine = (v, max) => String(v ?? '').replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, ' ').trim().slice(0, max);
 
-/** Only ever redirect after login to our own approve page. */
+/** Only ever redirect after login to one of our own pages. */
 function safeNext(v) {
   const s = String(v || '');
-  return /^approve\?id=[A-Za-z0-9-]{1,40}$/.test(s) ? s : '';
+  return /^(approve\?id=[A-Za-z0-9-]{1,40}|board|pin\?id=P\d{1,9})$/.test(s) ? s : '';
 }
 
 /** A subscription pattern: a doc name, a folder prefix ("mms/"), or "*". */
@@ -321,6 +322,11 @@ function createRegistry({ token = process.env.MESH_TOKEN || '', allowInsecure = 
   // Pub/sub: writers and --doc recipients are pinged when a doc changes.
   const docSubs = createDocSubs({ peers, resolve: resolveAddr, enqueue, persist: () => persist() });
 
+  // The pin board: work for agents, and finished work for a person.
+  const pins = createPins({ peers, roles, enqueue, persist: () => persist(),
+    record: (type, pin, from, to) => note(type, { id: pin.id, fromAddr: from, intent: 'pin' }, to) });
+  setInterval(() => pins.tick(), Number(process.env.MESH_PIN_TICK_MS || 20_000)).unref();
+
   const persist = (() => {
     let timer = null;
     return () => {
@@ -336,6 +342,7 @@ function createRegistry({ token = process.env.MESH_TOKEN || '', allowInsecure = 
             peers: [...peers.values()],
             roles: [...roles.entries()],
             docSubs: docSubs.toJSON(),
+            pins: pins.toJSON(),
             held: [...held.entries()],
             bank: [...bank.entries()],
             inflight: [...inflight.entries()],
@@ -362,6 +369,7 @@ function createRegistry({ token = process.env.MESH_TOKEN || '', allowInsecure = 
     }
     for (const [k, v] of d.roles || []) if (v && v.role) roles.set(k, v);
     docSubs.restore(d.docSubs);
+    pins.restore(d.pins);
     for (const [k, v] of d.held || []) if (v?.msg) held.set(k, v);
     for (const [k, v] of d.bank || []) if (Array.isArray(v) && v.length) bank.set(k, v);
     for (const e of d.activity || []) if (e?.seq > activitySeq) { activity.push(e); activitySeq = e.seq; }
@@ -466,7 +474,7 @@ function createRegistry({ token = process.env.MESH_TOKEN || '', allowInsecure = 
     };
     const readForm = () => new Promise((resolve) => {
       let raw = '';
-      req.on('data', (c) => { raw += c; if (raw.length > 8192) req.destroy(); });
+      req.on('data', (c) => { raw += c; if (raw.length > 40_000) req.destroy(); });
       req.on('end', () => resolve(Object.fromEntries(new URLSearchParams(raw))));
     });
 
@@ -543,6 +551,28 @@ function createRegistry({ token = process.env.MESH_TOKEN || '', allowInsecure = 
                     `${peers.get(target)?.group}/${target}, marked as user-approved. Answers come back here as usual.`);
       return html(200, ui.approvePage({ h: null, user: who.username,
         done: `Approved - delivered to ${peers.get(target)?.group}/${target} as approved by ${who.username}.` }));
+    }
+
+    // --- the boards: signed-in browser only; every decision needs the password,
+    // so an agent driving a signed-in browser cannot pin or approve as the user.
+    if (!guest && (path0 === '/board' || path0 === '/pin')) {
+      const id = String(url0.searchParams.get('id') || '');
+      if (!who) return redirect(`login?next=${encodeURIComponent(path0 === '/pin' ? `pin?id=${id}` : 'board')}`);
+      const board = (extra = {}) => html(200, ui.boardPage({ pins: pins.list().map((p) => pins.view(p)), user: who.username, held: held.size,
+        targets: { roles: [...roles.keys()].sort(), groups: [...new Set([...peers.values()].filter((p) => !p.guest).map((p) => p.group))].sort(),
+                   agents: [...peers.values()].filter((p) => !p.guest && p.named).map((p) => `${p.group}/${p.name}`).sort() }, ...extra }));
+      const one = (pid, extra = {}) => { const p = pins.get(pid); return html(p ? 200 : 404, ui.pinPage({ pin: p && pins.view(p, true), user: who.username, ...extra })); };
+      if (req.method === 'GET') return path0 === '/pin' ? one(id) : board();
+      if (req.method !== 'POST') return html(405, 'method not allowed');
+      const form = await readForm();
+      const again = (error) => (path0 === '/pin' ? one(form.id, { error, form }) : board({ error, form }));
+      if (pwLocked(`u:${who.username}`)) return again('Too many wrong passwords. Locked for 15 minutes.');
+      if (!users.authenticate(who.username, form.password)) { pwFail(`u:${who.username}`); return again('Wrong password. Nothing was changed.'); }
+      const r = path0 === '/pin' ? pins.decide(form.id, who.username, form.decision, form.note)
+        : pins.create({ to: form.to, title: form.title, body: form.body, link: form.link, high: form.high, noReview: form.noReview }, { user: who.username });
+      if (r.error) return again(r.error);
+      console.log(`pin ${r.pin.id} ${path0 === '/pin' ? form.decision : 'pinned'} by ${who.username}`);
+      return redirect(`pin?id=${r.pin.id}`);
     }
 
     // --- dashboard ---------------------------------------------------------
@@ -669,6 +699,13 @@ function createRegistry({ token = process.env.MESH_TOKEN || '', allowInsecure = 
           id: h.msg.id, from: h.msg.fromAddr || h.msg.from, to: h.toLabel, ts: h.msg.ts,
           preview: h.msg.body.replace(/\s+/g, ' ').slice(0, 160),
         })) });
+      }
+
+      // The pin board. ?relay=ID: what each session there could take, for its hook.
+      if (url.pathname === '/pins') {
+        if (q.get('relay')) return reply(200, { sessions: pins.forRelay(q.get('relay')) });
+        if (q.get('id')) { const p = pins.get(q.get('id')); return p ? reply(200, { pin: pins.view(p, true) }) : reply(404, { error: 'no such pin' }); }
+        return reply(200, { pins: pins.list().map((p) => pins.view(p)) });
       }
 
       // Who messaged whom: ?since=SEQ for new events, ?who=ADDR for one session's.
@@ -880,6 +917,7 @@ function createRegistry({ token = process.env.MESH_TOKEN || '', allowInsecure = 
           // with every message and show guests how the repo is divided up.
           if (peers.get(name).role) delete peers.get(name).role.areas;
           docSubs.onRegister(peers.get(name));
+          if (!guest && (!had || had.status !== peers.get(name).status || had.version !== peers.get(name).version || had.role?.role !== peers.get(name).role?.role)) pins.tick();
           wake();
           persist();
           return reply(200, { ok: true, name });
@@ -942,6 +980,20 @@ function createRegistry({ token = process.env.MESH_TOKEN || '', allowInsecure = 
           const res = url.pathname === '/docs/sub' ? docSubs.subscribe(pattern, key) : docSubs.unsubscribe(pattern, key);
           if (res === 'full') return reply(507, { error: `${pattern} already has the maximum number of subscribers` });
           return reply(200, { ok: true, pattern, key, changed: res === true });
+        }
+
+        // Agents pin, take and hand in work. Approving it is not here: that is a
+        // person's decision, made on the /pin page with a password.
+        if (url.pathname.startsWith('/pins/')) {
+          const name = resolveAddr(d.from), me = name ? peers.get(name) : null, act = url.pathname.slice(6);
+          if (!me || me.guest) return reply(400, { error: 'run this from inside an agent session, so the board knows who you are' });
+          const limited = act === 'add' && rateCheck(addrOf(name), 'pin board');
+          if (limited) return reply(429, { error: limited });
+          const r = act === 'add' ? pins.create(d, { peer: me }) : act === 'claim' ? pins.claim(d.id, me) : act === 'note' ? pins.note(d.id, me, d.body)
+            : act === 'release' ? pins.release(d.id, me, d.body) : act === 'submit' ? pins.submit(d.id, me, d.body, d.link) : act === 'cancel' ? pins.cancel(d.id, me)
+            : { status: 404, error: 'not found' };
+          if (r.error) return reply(r.status, { error: r.error, online: r.online });
+          return reply(200, { ok: true, pin: pins.view(r.pin), brief: r.brief, existed: r.existed });
         }
 
         if (url.pathname === '/deregister') {

@@ -18,6 +18,18 @@ const MARK = 'claude-mesh';
 const entry = (script) => ({
   hooks: [{ type: 'command', command: `node ${path.join(HOOK_DIR, script)}`, timeout: 10 }],
 });
+// Runs after every tool call, so it must cost nothing while the board is empty:
+// node only starts when the relay has written a list for this machine.
+const pinEntry = () => ({
+  hooks: [{ type: 'command', timeout: 10,
+    // Both files must exist: after a downgrade the script is gone but a list may be left.
+    command: ((list, script) => `if [ -s "${list}" ] && [ -f "${script}" ]; then node "${script}"; fi`)(path.join(require('./config.js').DIR, 'pins.json'), path.join(HOOK_DIR, 'pin-check.js')) }],
+});
+/** Every hook the mesh installs, for Claude Code and Codex alike. */
+const HOOKS = [
+  ['SessionStart', () => entry('session-start.js')], ['SessionEnd', () => entry('session-end.js')],
+  ['PostToolUse', pinEntry], ['UserPromptSubmit', pinEntry],
+];
 
 // A mesh hook from an older install method (an npm git checkout under
 // ~/.npm/_cacache/tmp/git-clone*) does not carry the mark, and once npm cleans
@@ -65,9 +77,9 @@ function install({ dryRun = false, acceptInbound = false } = {}) {
   if (acceptInbound) settings.crossSessionInbound = 'accept';
 
   settings.hooks ||= {};
-  for (const [event, script] of [['SessionStart', 'session-start.js'], ['SessionEnd', 'session-end.js']]) {
+  for (const [event, make] of HOOKS) {
     const existing = (settings.hooks[event] || []).filter((e) => !isMesh(e));
-    settings.hooks[event] = [...existing, entry(script)];
+    settings.hooks[event] = [...existing, make()];
   }
 
   if (!dryRun) {
@@ -84,7 +96,7 @@ function uninstall() {
   let settings = {};
   try { settings = JSON.parse(fs.readFileSync(SETTINGS, 'utf8')); } catch { return { removed: 0 }; }
   let removed = 0;
-  for (const event of ['SessionStart', 'SessionEnd']) {
+  for (const [event] of HOOKS) {
     const before = (settings.hooks?.[event] || []).length;
     if (settings.hooks?.[event]) {
       settings.hooks[event] = settings.hooks[event].filter((e) => !isMesh(e));
@@ -149,15 +161,9 @@ function installCodexHooks({ dryRun = false } = {}) {
   try { cfg = JSON.parse(fs.readFileSync(file, 'utf8')); } catch {}
   cfg.hooks ||= {};
 
-  const dir = path.join(__dirname, '..', 'hooks');
-  const entry = (script) => ({
-    hooks: [{ type: 'command', command: `node ${path.join(dir, script)}`, timeout: 10 }],
-  });
-  const isMesh = (e) => JSON.stringify(e).includes(MARK);
-
-  for (const [event, script] of [['SessionStart', 'session-start.js'], ['SessionEnd', 'session-end.js']]) {
+  for (const [event, make] of HOOKS) {
     const kept = (cfg.hooks[event] || []).filter((e) => !isMesh(e));
-    cfg.hooks[event] = [...kept, entry(script)];
+    cfg.hooks[event] = [...kept, make()];
   }
 
   if (!dryRun) {
@@ -166,7 +172,7 @@ function installCodexHooks({ dryRun = false } = {}) {
   }
   // Codex trusts hooks by hash and skips changed ones until re-trusted, so an
   // update needs the user to approve them again in Codex.
-  return { file, events: ['SessionStart', 'SessionEnd'], note: 'codex may ask you to re-trust these hooks' };
+  return { file, events: HOOKS.map(([e]) => e), note: 'codex may ask you to re-trust these hooks' };
 }
 
 function installService({ dryRun = false } = {}) {

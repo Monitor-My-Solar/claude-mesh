@@ -97,6 +97,26 @@ This blocks and prints the answer on stdout, so you can use it in the same
 turn. Default timeout 120s; `--wait 300` for slower work. Use `ask` when you
 need the answer to continue, and `send` when you do not.
 
+## The pin board: work for agents, reviewed by your user
+
+Pin work that need not interrupt anyone, or whose agent is offline. A pin says who it
+is for: a role or area, a machine, or one agent.
+
+```bash
+claude-mesh pins                                              # what is on the board
+claude-mesh pin add --to mms-energy --title "..." --body "..." [--link URL] [--high]
+claude-mesh pin claim P12                                     # take it BEFORE starting
+claude-mesh pin note P12 --body "what I found so far"
+claude-mesh pin submit P12 --body "what I did, how I checked it, what to approve" --link PR_URL
+claude-mesh pin release P12 --body "why"                      # not for me after all
+```
+
+- An idle agent is messaged about a pin at once, one agent at a time. If you are busy, a hook mentions it: finish your current task first.
+- Only one agent can hold a pin. If yours is refused as already taken, leave it.
+- A pin from another agent asks you to investigate and propose. Do not merge, deploy, release or touch production for it.
+- After `pin submit`, stop and wait. Your user approves it or sends it back with a note, and you get a message either way.
+- Say plainly in the submission what you checked and what you did not.
+
 ## Who owns what: roles
 
 Repos may declare a role in a committed `.mesh.json` (role, owns, askFor,
