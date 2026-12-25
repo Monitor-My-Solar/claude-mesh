@@ -80,7 +80,7 @@ function approvePage({ h, user, error = '', done = '' }) {
   .err{color:var(--bad);font-size:13px;margin-top:12px} .ok{color:var(--ok);font-size:14px}
   a{color:var(--acc)}
 </style></head><body><div class="wrap">
-<a class="dim" href=".">&larr; mesh dashboard</a>
+<a class="dim" href=".">&larr; office</a>
 <div class="card">
 ${done ? `<h1 class="ok">${escHtml(done)}</h1>` : !h ? '<h1>No such request</h1><p class="dim">It was already decided, or expired.</p>' : `
   <h1>Approve this request?</h1>
@@ -139,7 +139,7 @@ function boardPage({ pins, user, held = 0, targets, error = '', form = {} }) {
     <span class="dim">${escHtml(p.id)}, for ${escHtml(p.to)}${p.holder ? `, with ${escHtml(p.holder)}` : pinWait(p)}. ${agoText(p.updated)}</span></a>`;
   const col = (name, states, empty, cls = '', max = 100) => { const l = pins.filter((p) => states.includes(p.state)); return `<section class="${cls}"><h2>${name}${l.length ? ` (${l.length})` : ''}</h2>${l.slice(0, max).map(card).join('') || `<p class="dim">${empty}</p>`}</section>`; };
   const opt = (l) => l.map((v) => `<option value="${escHtml(v)}">`).join('');
-  return shell('Pin board', `<div class="top"><h1>Pin board</h1><a class="dim" href=".">Mesh dashboard</a>${held ? `<a class="dim" href=".">${held} message${held === 1 ? '' : 's'} also waiting for approval</a>` : ''}</div>
+  return shell('Pin board', `<div class="top"><h1>Pin board</h1><a class="dim" href=".">Office</a>${held ? `<a class="dim" href=".">${held} message${held === 1 ? '' : 's'} also waiting for approval</a>` : ''}</div>
 <details class="card" ${error ? 'open' : ''}><summary>Pin something new</summary>
 <form method="POST" action="board">
   <div class="two"><div><label for="to">Who is it for? A role, a machine, or machine/agent</label><input id="to" name="to" list="who" required value="${escHtml(form.to)}">
@@ -216,7 +216,7 @@ function page(token) {
 <header>
   <h1>claude-mesh</h1>
   <span class="dim" id="meta">loading…</span>
-  <span style="margin-left:auto"><a class="dim" href="board">pin board<span id="nrev"></span></a> · <a class="dim" href="guests">guest keys</a> · <a class="dim" href="logout">sign out</a></span>
+  <span style="margin-left:auto"><a class="dim" href="office/">back to the office</a> · <a class="dim" href="board">pin board<span id="nrev"></span></a> · <a class="dim" href="guests">guest keys</a> · <a class="dim" href="logout">sign out</a></span>
 </header>
 <main id="out"></main>
 <script>
@@ -361,7 +361,7 @@ The key expires ${day(made.guest.expires)}.` : '';
   pre{white-space:pre-wrap;word-break:break-all;background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:12px;font-size:12.5px}
   .err{color:var(--bad);font-size:13px;margin-top:12px} .ok{color:var(--ok)} .warn{color:var(--warn)} a{color:var(--acc)}
 </style></head><body><div class="wrap">
-<a class="dim" href=".">&larr; mesh dashboard</a>
+<a class="dim" href=".">&larr; office</a>
 <div class="card">
   <h1>Guest keys</h1>
   <p class="dim">For people outside this network. A guest can message one agent (a role, or one session),

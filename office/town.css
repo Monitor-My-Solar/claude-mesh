@@ -1,0 +1,49 @@
+:root { --ink:#1c2433; --paper:#fbf4e4; --rule:#dccfb2; --soft:#66604f; --clay:#b9502f; --night:#18233c; }
+* { box-sizing:border-box; }
+[hidden] { display:none !important; }
+html,body { height:100%; margin:0; }
+body { display:flex; background:var(--night); color:var(--ink); font:15px/1.4 Ubuntu, ui-rounded, "Segoe UI", system-ui, sans-serif; overflow:hidden; }
+#stage { position:relative; flex:1; min-width:0; overflow:hidden; }
+#town { position:absolute; inset:0; width:100%; height:100%; display:block; cursor:grab; touch-action:none; }
+#town.drag { cursor:grabbing; } #town.hit { cursor:pointer; }
+#side { width:300px; flex:none; background:var(--paper); border-left:3px solid var(--ink); padding:16px; display:flex; flex-direction:column; gap:16px; overflow-y:auto; }
+body.wide #side { display:none; }
+h1 { font-size:24px; line-height:1.1; margin:0; } h2 { font-size:15px; margin:0 0 6px; }
+p { margin:0; } #counts { margin-top:-10px; color:var(--soft); }
+ul { list-style:none; margin:0; padding:0; } li + li { border-top:1px solid var(--rule); }
+li button, li a { display:block; width:100%; padding:7px 4px; border:0; background:none; color:inherit; font:inherit; text-align:left; text-decoration:none; cursor:pointer; overflow-wrap:anywhere; }
+li button:hover, li a:hover { background:#f1e6cb; }
+li small { display:block; color:var(--soft); font-size:13px; }
+#feed { max-height:290px; overflow-y:auto; } #feednote { color:var(--soft); font-size:14px; margin-bottom:6px; }
+#needs { background:#ffe1cf; margin:0 -16px; padding:12px 16px; } #needs li + li { border-color:#eebfa4; } #needs li button:hover, #needs li a:hover { background:#ffd2b8; } #needs small { color:#6f4a37; }
+#needslist { max-height:200px; overflow-y:auto; }
+input { width:100%; padding:8px 10px; border:2px solid var(--ink); border-radius:8px; background:#fff; color:inherit; font:inherit; font-size:16px; }
+#tools { position:absolute; left:12px; bottom:12px; display:flex; flex-wrap:wrap; gap:6px; max-width:calc(100% - 24px); }
+#tools button, #tools a, #card button, #openlib, #openboard, #openguests, #signout, #libclose, #deskclose { padding:7px 12px; border:2px solid var(--ink); border-radius:8px; background:var(--paper); color:var(--ink); font:inherit; cursor:pointer; }
+#tools button:hover, #tools a:hover, #card button:hover, #openlib:hover, #openboard:hover, #openguests:hover, #signout:hover, #libclose:hover, #deskclose:hover { background:#fff; } #demo[aria-pressed=true] { background:#ffd257; }
+:focus-visible { outline:3px solid #2f7fd0; outline-offset:2px; }
+#banner { position:absolute; top:12px; left:50%; transform:translateX(-50%); max-width:calc(100% - 24px); width:max-content; padding:8px 16px; border:2px solid var(--ink); border-radius:8px; background:#ffd257; font-weight:600; text-align:center; }
+#banner.bad { background:var(--clay); color:#fff; }
+#card { position:absolute; left:12px; top:12px; width:290px; max-width:calc(100% - 24px); max-height:calc(100% - 90px); overflow-y:auto; padding:14px; border:3px solid var(--ink); border-radius:12px; background:var(--paper); }
+#card h2 { font-size:18px; margin:0 0 2px; overflow-wrap:anywhere; } #card dl { margin:10px 0; } #card dt { color:var(--soft); font-size:13px; } #card dd { margin:0 0 7px; overflow-wrap:anywhere; }
+@media (min-width:1100px) { #banner { top:auto; bottom:12px; } }
+@media (max-width:760px) { body { flex-direction:column; } #side { width:auto; height:42%; border-left:0; border-top:3px solid var(--ink); } #banner { font-size:14px; } #tools button, #tools a { padding:5px 8px; font-size:13px; } }
+
+#tools a, #signout { text-decoration:none; text-align:center; } .two { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
+#desk { width:min(1100px, 95vw); height:88vh; max-width:none; max-height:none; padding:0; border:3px solid var(--ink); border-radius:12px; background:var(--paper); color:var(--ink); overflow:hidden; }
+#desk[open] { display:flex; flex-direction:column; } #desk::backdrop { background:rgba(17,26,50,.6); } #deskpage { flex:1; width:100%; border:0; }
+#desk header { display:flex; justify-content:space-between; align-items:center; padding:12px 16px; border-bottom:2px solid var(--ink); } #desk header h2 { font-size:20px; margin:0; }
+#library { width:min(1240px, 95vw); height:92vh; max-width:none; max-height:none; padding:0; border:3px solid var(--ink); border-radius:12px; background:var(--paper); color:var(--ink); overflow:hidden; }
+#library[open] { display:flex; flex-direction:column; } #library::backdrop { background:rgba(17,26,50,.6); }
+#library header { display:flex; justify-content:space-between; align-items:center; padding:12px 16px; border-bottom:2px solid var(--ink); } #library header h2 { font-size:20px; margin:0; }
+#libbody { flex:1; min-height:0; display:grid; grid-template-columns:300px 1fr; }
+#library nav { padding:12px; overflow-y:auto; border-right:1px solid var(--rule); } #shelf { margin-top:8px; } #shelf [aria-current] { background:#ffd257; }
+#page { overflow:auto; padding:22px 30px 60px; background:#fffdf7; font-size:16px; line-height:1.6; outline:none; }
+#page > * { max-width:76ch; } #page > .wide { max-width:none; overflow-x:auto; }
+#page h1 { font-size:26px; margin:28px 0 10px; } #page h2 { font-size:21px; margin:28px 0 8px; } #page h3, #page h4 { font-size:17px; margin:22px 0 6px; } #page > :first-child { margin-top:0; }
+#page p, #page ul, #page ol, #page blockquote, #page .wide { margin:0 0 14px; } #page ul { list-style:disc; padding-left:22px; } #page ol { padding-left:26px; } #page li + li { border:0; }
+#page p, #page li, #page td, #page h1, #page h2, #page h3, #page h4 { overflow-wrap:anywhere; }
+#page code { font:14px/1.5 "Ubuntu Mono", ui-monospace, monospace; background:#f1e9d6; padding:1px 4px; border-radius:4px; } #page pre { margin:0; padding:12px 14px; background:#1c2433; color:#eef2fa; border-radius:8px; width:max-content; min-width:100%; } #page pre code { background:none; padding:0; }
+#page table { border-collapse:collapse; font-size:14.5px; } #page th, #page td { border:1px solid var(--rule); padding:6px 10px; text-align:left; vertical-align:top; min-width:80px; } #page th { background:#f6eeda; }
+#page blockquote { padding:2px 14px; background:#f6eeda; border-radius:6px; } #page a { color:#1f5fa8; } #page hr { border:0; border-top:1px solid var(--rule); margin:22px 0; } #page .meta { color:var(--soft); font-size:14px; }
+@media (max-width:760px) { #libbody { grid-template-columns:1fr; grid-template-rows:34% 1fr; } #library nav { border-right:0; border-bottom:2px solid var(--ink); } #page { padding:16px; } }

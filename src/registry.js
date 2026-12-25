@@ -18,6 +18,7 @@ const { createStore, slugName, MAX_DOC } = require('./docs.js');
 const { createDocSubs } = require('./docsub.js');
 const G = require('./guests.js');
 const { createPins } = require('./pins.js');
+const { createOffice } = require('./office.js');
 
 /** What a guest key may call; everything else is refused before any handler. */
 const GUEST_ROUTES = new Set([
@@ -50,7 +51,7 @@ const oneLine = (v, max) => String(v ?? '').replace(/[\u0000-\u001f\u007f-\u009f
 /** Only ever redirect after login to one of our own pages. */
 function safeNext(v) {
   const s = String(v || '');
-  return /^(approve\?id=[A-Za-z0-9-]{1,40}|board|pin\?id=P\d{1,9})$/.test(s) ? s : '';
+  return /^(approve\?id=[A-Za-z0-9-]{1,40}|board|office\/|pin\?id=P\d{1,9})$/.test(s) ? s : '';
 }
 
 /** A subscription pattern: a doc name, a folder prefix ("mms/"), or "*". */
@@ -434,6 +435,12 @@ function createRegistry({ token = process.env.MESH_TOKEN || '', allowInsecure = 
     }
   }
 
+  const office = createOffice({
+    peers: () => { prune(); return [...peers.values()]; }, held: () => [...held.values()], roles: () => [...roles.values()],
+    pins: () => pins.list().map((p) => pins.view(p)), activity: () => activity, docs: () => docs.list(), doc: (name) => docs.get(name),
+    queue: () => [...bank.values()].flat().length + inflight.size, signedIn: (sid) => !!sess.get(sid),
+  });
+
   // pub: the guest listener (internet-facing via a tunnel) - guest keys only,
   // no dashboard, no login, never the machine token.
   const handle = async (req, res, pub) => {
@@ -465,6 +472,8 @@ function createRegistry({ token = process.env.MESH_TOKEN || '', allowInsecure = 
       const b = Buffer.from(body);
       res.writeHead(code, { 'Content-Type': 'text/html; charset=utf-8',
                             'Content-Length': b.length, 'Cache-Control': 'no-store',
+                            // The office opens these pages in a window; no other site may.
+                            'X-Frame-Options': 'SAMEORIGIN', 'Content-Security-Policy': "frame-ancestors 'self'",
                             ...extraHeaders });
       res.end(b);
     };
@@ -575,6 +584,15 @@ function createRegistry({ token = process.env.MESH_TOKEN || '', allowInsecure = 
       return redirect(`pin?id=${r.pin.id}`);
     }
 
+    // --- the office: a live view for a signed-in browser, never a token -----
+    if (!guest && (path0 === '/office' || path0.startsWith('/office/'))) {
+      const rest = path0.slice('/office/'.length);
+      if (!who) return rest === '' ? redirect(`${path0 === '/office' ? '' : '../'}login?next=${encodeURIComponent('office/')}`) : reply(401, { error: 'signed out' });
+      if (path0 === '/office') return redirect('office/');
+      if (req.method !== 'GET') return reply(405, { error: 'method not allowed' });
+      return office.handle(req, res, rest, url0.searchParams, cookies.mesh_sid);
+    }
+
     // --- dashboard ---------------------------------------------------------
     // --- guest keys: signed-in browser only, password to create -----------
     if (!guest && path0 === '/guests') {
@@ -622,7 +640,8 @@ function createRegistry({ token = process.env.MESH_TOKEN || '', allowInsecure = 
     if (path0 === '/' || path0 === '/ui') {
       if (guest) return reply(403, { error: 'not available to guest keys' });
       if (!who) return redirect(users.count() === 0 ? 'setup' : 'login');
-      return html(200, ui.page(''));
+      // The office is the front page; /ui is the plain table of sessions.
+      return path0 === '/' ? redirect('office/') : html(200, ui.page(''));
     }
 
     // --- everything else: a signed-in browser OR the shared token -----------

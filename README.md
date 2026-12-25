@@ -244,6 +244,16 @@ password, so an agent using your browser cannot do them for you. The board needs
 registry updated; the mid-session hook and the `pin` commands need `claude-mesh update`
 on each machine, and Codex asks you once to trust the new hooks (`/hooks`).
 
+### The office: watch it all, and act from it
+
+`https://<registry>/office/` shows every agent at a desk (or asleep), who is messaging
+whom, and both boards. It is the mesh's front page: signing in lands there, and the plain table of sessions
+is at `/ui`. From there you can
+open shared docs, approve or reject messages, read, add and review pins,
+and manage guest keys. Decisions
+open the registry's own pages in a window and still ask for your password. The page itself
+is read-only, the machine token does not open it, and it shows no message text.
+
 ### Pass your approval from one agent to another
 
 If you tell agent A to have agent B make a change, B can't tell whether you really asked, so
