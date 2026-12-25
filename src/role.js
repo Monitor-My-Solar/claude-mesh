@@ -31,7 +31,6 @@
  */
 const fs = require('fs');
 const path = require('path');
-const { DIR } = require('./config.js');
 
 const FILE = '.mesh.json';
 const AUTONOMY = ['requests', 'questions'];
@@ -124,20 +123,22 @@ function readFile(cwd) {
 const readRole = (cwd) => readFile(cwd)?.role || null;
 
 // --- claims: which session holds which area --------------------------------
-const CLAIMS = path.join(DIR, 'session-roles.json');
+// Looked up on use, never at load: the registry loads this file too, and its
+// service account has no home directory, where os.homedir() throws.
+const claimsFile = () => path.join(require('./config.js').DIR, 'session-roles.json');
 const CLAIM_TTL_MS = 90 * 86_400_000;        // since a session last used it
 const CLAIM_TOUCH_MS = 7 * 86_400_000;
 
 function readClaims() {
-  try { const d = JSON.parse(fs.readFileSync(CLAIMS, 'utf8')); return d && typeof d === 'object' && !Array.isArray(d) ? d : {}; }
+  try { const d = JSON.parse(fs.readFileSync(claimsFile(), 'utf8')); return d && typeof d === 'object' && !Array.isArray(d) ? d : {}; }
   catch { return {}; }
 }
 function writeClaims(c) {
   for (const [id, v] of Object.entries(c)) if (!v?.at || v.at < Date.now() - CLAIM_TTL_MS) delete c[id];
-  fs.mkdirSync(DIR, { recursive: true, mode: 0o700 });
-  const tmp = `${CLAIMS}.${process.pid}.tmp`;
+  fs.mkdirSync(path.dirname(claimsFile()), { recursive: true, mode: 0o700 });
+  const tmp = `${claimsFile()}.${process.pid}.tmp`;
   fs.writeFileSync(tmp, JSON.stringify(c, null, 2) + '\n', { mode: 0o600 });
-  fs.renameSync(tmp, CLAIMS);
+  fs.renameSync(tmp, claimsFile());
 }
 
 /**

@@ -613,6 +613,17 @@ test('approval: covers the shared doc version it was approved at', async () => {
   assert.ok(require('../src/relay.js').envelopeFor(m).includes('ap/plan as it was at v1'));
 });
 
+test('the registry starts for a service account that has no home directory', () => {
+  const { spawnSync } = require('child_process'), fs = require('fs'), os = require('os'), path = require('path');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mesh-nohome-')), pre = path.join(dir, 'nohome.js');
+  // What systemd's DynamicUser does: no HOME, no passwd entry.
+  fs.writeFileSync(pre, "require('os').homedir = () => { throw new Error('ENOENT uv_os_homedir'); };");
+  const env = { ...process.env, MESH_TOKEN: 't', MESH_STATE: path.join(dir, 'state.json') }; delete env.HOME; delete env.MESH_CONFIG_DIR;
+  const code = "const s = require('./src/registry.js').createRegistry().listen(0, '127.0.0.1', () => { console.log('UP'); process.exit(0); });";
+  const r = spawnSync(process.execPath, ['-r', pre, '-e', code], { cwd: path.join(__dirname, '..'), env, encoding: 'utf8', timeout: 10_000 });
+  assert.ok(r.status === 0 && /UP/.test(r.stdout), r.stderr.slice(0, 600));
+});
+
 // --- areas: one role per session within a repo -------------------------------
 const AREAS = [{ role: 'big-energy', owns: 'tariffs' }, { role: 'big-pay', owns: 'payments' }, { role: 'big-ui', owns: 'dashboard' }];
 const inBig = (name, area, extra = {}) => register(name, { group: 'gBig', named: true, cwd: '/apps/big',
