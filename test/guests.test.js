@@ -63,6 +63,10 @@ test('guest port: no dashboard, login, approve, guest admin or join', async () =
     assert.strictEqual((await post(p, { code: 'X', name: 'us/x' }, KEY, gbase)).status, 403, p);
   }
   assert.strictEqual((await gapi('/approvals')).status, 403);
+  for (const p of ['/activity', '/queue']) {
+    assert.strictEqual((await gapi(p)).status, 403, `${p} must not be readable by a guest`);
+    assert.strictEqual((await api(p, {}, KEY)).status, 403, `${p} on the LAN port with a guest key`);
+  }
 });
 
 test('guest sessions: prefixed name, forced group, no role, cannot take over a LAN name', async () => {

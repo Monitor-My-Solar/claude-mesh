@@ -142,6 +142,7 @@ const MAX_BODY  = Number(process.env.MESH_MAX_BODY  || 16_384);
 // How long a relay has to acknowledge a message before it is handed out again.
 const ACK_TIMEOUT_MS = Number(process.env.MESH_ACK_TIMEOUT_MS || 60_000);
 const MAX_ATTEMPTS   = Number(process.env.MESH_MAX_ATTEMPTS || 5);
+const ACTIVITY_MAX   = Number(process.env.MESH_ACTIVITY_MAX || 1000);
 const RATE_WINDOW_MS = Number(process.env.MESH_RATE_WINDOW_MS || 60_000);
 const RATE_MAX       = Number(process.env.MESH_RATE_MAX       || 20);
 const PAIR_MAX       = Number(process.env.MESH_PAIR_MAX       || 10);
@@ -180,6 +181,21 @@ function createRegistry({ token = process.env.MESH_TOKEN || '', allowInsecure = 
   const pwLocked = (...keys) => keys.some((k) => (pwFails.get(k) || []).filter((t) => Date.now() - t < PW_WINDOW).length >= PW_MAX);
   const pwFail = (...keys) => { for (const k of keys) pwFails.set(k, [...(pwFails.get(k) || []).filter((t) => Date.now() - t < PW_WINDOW), Date.now()]); };
   const HELD_TTL_MS = 24 * 3600_000;
+  // Who messaged whom, newest last: metadata only, NEVER the text. Read by
+  // `claude-mesh log` and anything that draws the mesh. Bounded, and `seq`
+  // only ever rises, so a reader polls with ?since=<last seq it saw>.
+  const activity = [];
+  let activitySeq = 0;
+  /** Record one event for message m. `from` is only ever a registered address or a guest's. */
+  const note = (type, m, to) => {
+    activity.push({
+      seq: ++activitySeq, ts: Date.now(), type, id: m.id,
+      from: m.fromAddr || (m.guest ? `guest-${m.guest.id}/cli` : ''),
+      to: to || '', intent: m.intent || '', re: m.re || '',
+    });
+    if (activity.length > ACTIVITY_MAX) activity.splice(0, activity.length - ACTIVITY_MAX);
+  };
+  const addrOf = (name) => { const p = peers.get(name); return p ? `${p.group}/${p.name}` : name; };
   // Guests: scoped keys for people outside the LAN (see guests.js).
   const guests = G.createGuests(process.env.MESH_GUESTS || path.join(path.dirname(STATE_FILE), 'guests.json'));
   const guestSent = new Map();    // msg id a guest sent -> {gid, ts}: only that guest may /await it
@@ -296,6 +312,7 @@ function createRegistry({ token = process.env.MESH_TOKEN || '', allowInsecure = 
             held: [...held.entries()],
             bank: [...bank.entries()],
             inflight: [...inflight.entries()],
+            activity,
           }), { mode: 0o600 });
           fs.renameSync(tmp, STATE_FILE);      // atomic
         } catch (e) {
@@ -320,6 +337,7 @@ function createRegistry({ token = process.env.MESH_TOKEN || '', allowInsecure = 
     docSubs.restore(d.docSubs);
     for (const [k, v] of d.held || []) if (v?.msg) held.set(k, v);
     for (const [k, v] of d.bank || []) if (Array.isArray(v) && v.length) bank.set(k, v);
+    for (const e of d.activity || []) if (e?.seq > activitySeq) { activity.push(e); activitySeq = e.seq; }
     // Anything in flight when we stopped was never acked: put it back.
     for (const [, rec] of d.inflight || []) {
       if (!rec?.msg?.to) continue;
@@ -391,7 +409,7 @@ function createRegistry({ token = process.env.MESH_TOKEN || '', allowInsecure = 
       // Log every request: without this a client that never arrives and a client
       // that is rejected look identical from the server side.
       const who = req.headers['x-forwarded-for'] || req.socket.remoteAddress || '?';
-      if (!(code === 200 && req.url.startsWith('/inbox')))
+      if (!(code === 200 && /^\/(inbox|activity|queue)\b/.test(req.url)))
         console.log(`${code} ${req.method} ${req.url.split('?')[0]} from ${who}${guest ? ` guest:${guest.id}` : ''}${pub ? ' [guest port]' : ''} (${Date.now() - started}ms)`);
     };
     const presented = String(req.headers['x-mesh-token'] || '');
@@ -468,7 +486,7 @@ function createRegistry({ token = process.env.MESH_TOKEN || '', allowInsecure = 
       const h = held.get(form.id);
       if (!h) return view(form.id);
       if (form.decision === 'reject') {
-        held.delete(form.id); persist();
+        held.delete(form.id); note('rejected', h.msg, h.toLabel.split(' (role ')[0]); persist();
         console.log(`approval ${form.id} REJECTED by ${who.username}`);
         tellSender(h, `Your user REJECTED request ${form.id} to ${h.toLabel}; it was not delivered. ` +
                       'Ask your user what they want instead.');
@@ -490,6 +508,7 @@ function createRegistry({ token = process.env.MESH_TOKEN || '', allowInsecure = 
       const q = bank.get(target) || [];
       q.push(msg); bank.set(target, q);
       held.delete(form.id);
+      note('approved', msg, addrOf(target));
       wake(); persist();
       console.log(`approval ${form.id} APPROVED by ${who.username} -> ${target}`);
       tellSender(h, `Your user (${who.username}) APPROVED request ${form.id}; it has been delivered to ` +
@@ -622,6 +641,38 @@ function createRegistry({ token = process.env.MESH_TOKEN || '', allowInsecure = 
           id: h.msg.id, from: h.msg.fromAddr || h.msg.from, to: h.toLabel, ts: h.msg.ts,
           preview: h.msg.body.replace(/\s+/g, ' ').slice(0, 160),
         })) });
+      }
+
+      // Who messaged whom: ?since=SEQ for new events, ?who=ADDR for one session's.
+      if (url.pathname === '/activity') {
+        const who = q.get('who');
+        const name = who ? resolveAddr(who) : null;
+        // An ended session still has history, so an unresolved address is matched as typed.
+        const addr = who ? (name ? addrOf(name) : who).toLowerCase() : '';
+        const since = Number(q.get('since')) || 0;
+        const limit = Math.min(Math.max(Math.floor(Number(q.get('limit'))) || 100, 1), 500);
+        const events = activity.filter((e) => e.seq > since &&
+          (!addr || e.from.toLowerCase() === addr || e.to.toLowerCase() === addr)).slice(-limit);
+        return reply(200, { seq: activitySeq, now: Date.now(), events });
+      }
+
+      // Undelivered mail: per recipient, or ?who=ADDR for what waits on one
+      // session and what it sent that has not landed. Never the text.
+      if (url.pathname === '/queue') {
+        prune();
+        const who = q.get('who');
+        const name = who ? resolveAddr(who) : null;
+        if (who && !name) return reply(404, { error: `'${who}' is not a registered session` });
+        const row = (state) => (m) => ({ id: m.id, from: m.fromAddr || m.from, to: addrOf(m.to),
+          intent: m.intent, re: m.re, ts: m.ts, state });
+        const rows = [
+          ...[...bank.values()].flat().map(row('queued')),
+          ...[...inflight.values()].map((r) => row('delivering')(r.msg)),
+          ...[...held.values()].map((h) => ({ ...row('needs approval')(h.msg), to: h.toLabel })),
+        ].sort((a, b) => a.ts - b.ts);
+        const me = name && addrOf(name);
+        return reply(200, { now: Date.now(),
+          queue: me ? rows.filter((r) => r.from === me || r.to.split(' (role ')[0] === me) : rows });
       }
 
       // Who hears about which docs: ?who=ADDR (that session's subs) or ?name=DOC.
@@ -937,7 +988,10 @@ function createRegistry({ token = process.env.MESH_TOKEN || '', allowInsecure = 
             const m = { id: randomUUID().slice(0, 12), to, from: d.from || 'unknown', fromAddr: '',
                         group: d.group || 'default', intent: d.intent || 'inform', re: reId,
                         priority: 'next', body, ts: Date.now() };
-            replies.set(reId, m); wake();
+            // `to` did not resolve, so it is sender-typed text: not recorded.
+            const hit = resolveTarget(peers, String(d.from || ''), d.group);
+            note('message', { ...m, fromAddr: hit.error ? '' : addrOf(hit.name), guest }, '');
+            replies.set(reId, m); wake(); persist();
             return reply(200, { ok: true, id: m.id, delivered: 'waiter' });
           }
           if (resolved.error) return reply(guest ? 403 : 404, guest ? guestRefusal(guest) : resolved);
@@ -987,6 +1041,7 @@ function createRegistry({ token = process.env.MESH_TOKEN || '', allowInsecure = 
             // An approval of "do what doc X says" covers X as it is NOW.
             if (d.doc) { try { const g = docs.get(d.doc); if (!g.error) msg.docRef = { name: g.meta.name, version: g.meta.version }; } catch {} }
             held.set(msg.id, { msg, origTo: to, toLabel });
+            note('held', msg, addrOf(target));
             persist();
             return reply(200, { ok: true, id: msg.id, held: true, to: `${peers.get(target)?.group}/${target}`,
                                 viaRole: resolved.viaRole || undefined, approve: `approve?id=${msg.id}` });
@@ -998,6 +1053,7 @@ function createRegistry({ token = process.env.MESH_TOKEN || '', allowInsecure = 
           const toWaiter = !!(msg.re && awaiting.get(msg.re));
           if (msg.re) replies.set(msg.re, msg);
           if (!toWaiter) { qq.push(msg); bank.set(target, qq); }
+          note('message', msg, addrOf(target));
           wake();
           persist();
           return reply(200, { ok: true, id: msg.id, to: `${peers.get(target)?.group}/${target}`,

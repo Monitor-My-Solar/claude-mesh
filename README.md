@@ -221,6 +221,14 @@ claude-mesh send --to mms-app --approval --body "..."
   - An agent on the recipient's own machine could write straight into that machine's inbox sockets.
   - So the guarantee holds across machines (server to mac mini), not within one machine.
 
+### See who messaged whom
+
+`claude-mesh log` shows who a session last messaged and who messaged it. `claude-mesh queue`
+shows what has not been delivered yet. Both cover the current session by default; add
+`--who GROUP/NAME` or `--all`. They give names, times and intents, never the message text.
+The registry keeps the last 1000 events (`MESH_ACTIVITY_MAX`), and guest keys can't read them.
+Other tools can poll `GET /activity?since=SEQ` and `GET /queue`.
+
 ### Let an outside colleague talk to one agent (guest keys)
 
 The machine token opens the whole mesh, so it never leaves your network. For someone

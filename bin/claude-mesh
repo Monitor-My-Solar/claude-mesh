@@ -158,6 +158,9 @@ const HELP = `claude-mesh — LAN inter-agent messaging for Claude Code
                                  send a question and print the answer (blocks)
                                  address across groups: --to macmini/mobileApp
   claude-mesh approvals                          requests waiting for the user's approval
+  claude-mesh log [--who ADDR|--all] [--limit N] who this session last messaged, and who messaged
+                                                 it (names and times only, never the text)
+  claude-mesh queue [--who ADDR|--all]           messages not delivered yet, to and from this session
   claude-mesh status                             show resolved config
   claude-mesh --version                          this install's version, and the registry's
   claude-mesh token                              print the shared token
@@ -721,6 +724,37 @@ async function main() {
     const base = conf.registry.replace(/\/+$/, '');
     for (const h of held)
       console.log(`  ${h.id}  ${h.from} -> ${h.to}  ${Math.round((Date.now() - h.ts) / 60_000)}m ago\n    ${h.preview}\n    ${base}/approve?id=${h.id}`);
+    return;
+  }
+
+  if (cmd === 'log' || cmd === 'queue') {
+    const who = has(rest, '--all') ? '' : arg(rest, '--who') || selfAddress(conf);
+    if (!who && !has(rest, '--all'))
+      throw new Error(`cannot tell which session this is - use --who GROUP/NAME, or --all`);
+    const qs = new URLSearchParams();
+    if (who) qs.set('who', who);
+    if (cmd === 'log') qs.set('limit', arg(rest, '--limit', '20'));
+    let r;
+    try { r = await api(`/${cmd === 'log' ? 'activity' : 'queue'}?${qs}`, conf); }
+    catch (e) {
+      if (e.message === 'not found') throw new Error(`the registry is too old for '${cmd}' - update it first`);
+      throw e;
+    }
+    const ago = (ts) => {
+      const s = Math.max(0, Math.round((r.now - ts) / 1000));
+      return s < 90 ? `${s}s ago` : s < 5400 ? `${Math.round(s / 60)}m ago` : s < 172800 ? `${Math.round(s / 3600)}h ago` : `${Math.round(s / 86400)}d ago`;
+    };
+    if (cmd === 'queue') {
+      if (!r.queue.length) return console.log(`(nothing waiting to be delivered${who ? ` to or from ${who}` : ''})`);
+      for (const m of r.queue)
+        console.log(`  ${m.id}  ${m.state.padEnd(14)}  ${m.from} -> ${m.to}  [${m.intent}]  ${ago(m.ts)}`);
+      return;
+    }
+    if (!r.events.length) return console.log(`(no messages on record${who ? ` for ${who}` : ''})`);
+    const verb = { message: '', held: '  waiting for approval', approved: '  approved by the user', rejected: '  rejected by the user' };
+    for (const e of [...r.events].reverse())
+      console.log(`  ${ago(e.ts).padStart(8)}  ${e.from || '(unregistered sender)'} -> ${e.to || '(a waiting ask)'}  ` +
+                  `[${e.intent}]${e.re ? ` re ${e.re}` : ''}${verb[e.type] ?? `  ${e.type}`}  id ${e.id}`);
     return;
   }
 

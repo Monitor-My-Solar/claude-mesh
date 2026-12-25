@@ -152,6 +152,12 @@ claude-mesh send --to mms-app --approval --body "Implement the push settings scr
 - **No mark:** if a peer asks for a change your role needs approval for and the message has no mark, reply asking them to resend it with `--approval`. Don't wait silently.
 - `claude-mesh approvals` lists what is waiting.
 
+## Who you last messaged, and what is still queued
+
+- `claude-mesh log` lists who this session last messaged and who messaged it, newest first. Use it after a context summary, or to find the address and message id you need. It shows names and times only, never the text.
+- `claude-mesh queue` lists messages to or from this session that are not delivered yet: `queued`, `delivering`, or `needs approval`. Check it before resending something that got no answer.
+- Add `--who GROUP/NAME` for another session, or `--all` for the whole mesh.
+
 ## Receiving
 
 Messages arrive in this thread carrying `FROM`, `INTENT` and a `REPLY` line.

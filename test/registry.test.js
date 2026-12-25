@@ -613,6 +613,91 @@ test('approval: covers the shared doc version it was approved at', async () => {
   assert.ok(require('../src/relay.js').envelopeFor(m).includes('ap/plan as it was at v1'));
 });
 
+// --- activity log and queue ---------------------------------------------------
+test('activity: records who messaged whom, never the text, and pages by seq', async () => {
+  await register('acta', { group: 'gA', relay: 'rActA' });
+  await register('actb', { group: 'gA', relay: 'rActB' });
+  const start = (await api('/activity')).body.seq;
+  const s1 = await post('/send', { to: 'gA/actb', from: 'gA/acta', body: 'SECRET-BODY-1', intent: 'request' });
+  const s2 = await post('/send', { to: 'gA/acta', from: 'gA/actb', body: 'SECRET-BODY-2', re: s1.body.id });
+  const r = await api(`/activity?since=${start}`);
+  assert.deepStrictEqual(r.body.events.map((e) => [e.type, e.from, e.to, e.re]),
+    [['message', 'ga/acta', 'ga/actb', ''], ['message', 'ga/actb', 'ga/acta', s1.body.id]]);
+  assert.ok(!JSON.stringify(r.body).includes('SECRET-BODY'), 'message text leaked into the log');
+  assert.strictEqual((await api(`/activity?since=${r.body.seq}`)).body.events.length, 0);
+  assert.strictEqual((await api(`/activity?since=${start}&limit=1`)).body.events[0].id, s2.body.id, 'limit keeps the newest');
+  await register('actc', { group: 'gA', relay: 'rActC' });
+  assert.strictEqual((await api('/activity?who=gA/actc')).body.events.length, 0);
+  assert.strictEqual((await api('/activity?who=GA/acta')).body.events.length, 2);
+});
+
+test('activity: an unregistered sender is not recorded under the name it typed', async () => {
+  const start = (await api('/activity')).body.seq;
+  await post('/send', { to: 'gA/actb', from: 'gZ/i-am-someone-else', body: 'x' });
+  const [e] = (await api(`/activity?since=${start}`)).body.events;
+  assert.strictEqual(e.from, '');
+  assert.strictEqual(e.to, 'ga/actb');
+});
+
+test('activity: an answer collected by a waiting ask is recorded too', async () => {
+  const start = (await api('/activity')).body.seq;
+  const q1 = await post('/send', { to: 'gA/actb', from: 'gA/acta', body: 'q' });
+  const waiting = api(`/await?id=${q1.body.id}&wait=5`);
+  await sleepMs(100);
+  const a = await post('/send', { to: 'gA/acta', from: 'gA/actb', body: 'a', re: q1.body.id });
+  assert.strictEqual(a.body.delivered, 'waiter');
+  assert.ok((await waiting).body.reply);
+  const ev = (await api(`/activity?since=${start}`)).body.events;
+  assert.deepStrictEqual(ev.map((e) => e.from), ['ga/acta', 'ga/actb']);
+  // An asker whose own address does not resolve still gets its answer logged.
+  const w2 = api('/await?id=orphan-ask&wait=5');
+  await sleepMs(100);
+  await post('/send', { to: 'gone/nobody', from: 'gA/actb', body: 'a', re: 'orphan-ask' });
+  assert.ok((await w2).body.reply);
+  const last = (await api('/activity')).body.events.pop();
+  assert.deepStrictEqual([last.from, last.to, last.re], ['ga/actb', '', 'orphan-ask']);
+});
+
+test('queue: shows undelivered mail both ways, then empties once acked', async () => {
+  await drain('rActA'); await drain('rActB');
+  await register('qa', { group: 'gQ', relay: 'rQA' });
+  await register('qb', { group: 'gQ', relay: 'rQB' });
+  const s1 = await post('/send', { to: 'gQ/qb', from: 'gQ/qa', body: 'SECRET-BODY-3', intent: 'request' });
+  for (const who of ['gQ/qa', 'gQ/qb']) {
+    const r = await api(`/queue?who=${who}`);
+    assert.deepStrictEqual(r.body.queue.map((m) => [m.id, m.from, m.to, m.state]), [[s1.body.id, 'gq/qa', 'gq/qb', 'queued']]);
+    assert.ok(!JSON.stringify(r.body).includes('SECRET-BODY'));
+  }
+  assert.strictEqual((await api('/queue?who=gA/actc')).body.queue.length, 0);
+  await api('/inbox?relay=rQB&wait=0');          // lent to the relay, not acked yet
+  assert.strictEqual((await api('/queue?who=gQ/qb')).body.queue[0].state, 'delivering');
+  await post('/ack', { ids: [s1.body.id] });
+  assert.strictEqual((await api('/queue?who=gQ/qb')).body.queue.length, 0);
+  assert.strictEqual((await api('/queue?who=gQ/nobody')).status, 404);
+});
+
+test('activity + queue: a held request shows as needing approval, then approved or rejected', async () => {
+  const start = (await api('/activity')).body.seq;
+  const ask = () => post('/send', { to: 'gQ/qb', from: 'gQ/qa', body: 'do it', approval: true });
+  const s1 = await ask(); const s2 = await ask();
+  assert.deepStrictEqual((await api('/queue?who=gQ/qa')).body.queue.map((m) => m.state), ['needs approval', 'needs approval']);
+  await form('/approve', { id: s1.body.id, decision: 'approve', password: 'correct horse 1' }, userCookie);
+  await form('/approve', { id: s2.body.id, decision: 'reject' }, userCookie);
+  assert.deepStrictEqual((await api(`/activity?since=${start}`)).body.events.map((e) => [e.type, e.from, e.to]),
+    [['held', 'gq/qa', 'gq/qb'], ['held', 'gq/qa', 'gq/qb'], ['approved', 'gq/qa', 'gq/qb'], ['rejected', 'gq/qa', 'gq/qb']]);
+});
+
+test('activity: the log survives a registry restart and seq keeps rising', async () => {
+  await sleepMs(1200);
+  const before = (await api('/activity')).body;
+  const again = createRegistry().listen(0, '127.0.0.1');
+  await new Promise((r) => again.once('listening', r));
+  const r = await fetch(`http://127.0.0.1:${again.address().port}/activity`, { headers: { 'X-Mesh-Token': TOKEN } }).then((x) => x.json());
+  again.close();
+  assert.strictEqual(r.seq, before.seq);
+  assert.deepStrictEqual(r.events, before.events);
+});
+
 test('approval: repeated wrong passwords lock out guessing', async () => {
   for (let i = 0; i < 5; i++) await form('/login', { username: 'zak', password: `guess${i}` });
   const locked = await form('/login', { username: 'zak', password: 'correct horse 1' });
