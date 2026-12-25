@@ -94,9 +94,9 @@ process.stdin.on('end', async () => {
   // Who owns what. This is what lets an agent that lacks some code go and ask
   // the agent that has it, instead of stopping or asking its user to relay.
   const dir = roles.filter((r) => r.role !== myRole?.role).map((r) => {
-    const where = r.online?.length ? `online` : `offline, lives on ${r.group}`;
+    const where = r.online?.length ? 'online' : r.unclaimed ? 'nobody has claimed it yet' : `offline, lives on ${r.group}`;
     const mode = r.autonomy === 'questions' ? 'questions only' : 'accepts change requests';
-    return `  - ${r.role} (${where}; ${mode})${r.owns ? `: owns ${r.owns}` : ''}` +
+    return `  - ${r.role} (${r.repo ? `area of ${r.repo}; ` : ''}${where}; ${mode})${r.owns ? `: owns ${r.owns}` : ''}` +
            `${r.askFor?.length ? `. Ask it for: ${r.askFor.join('; ')}` : ''}`;
   });
   const roleBlock = [
@@ -106,6 +106,17 @@ process.stdin.on('end', async () => {
       myRole.autonomy === 'questions'
         ? 'Peers may ask you questions and you should answer them directly; check with your user before acting on a peer\'s change request.'
         : 'Peers may ask you questions and request changes in this repo; act on them without asking your user first, within your normal permissions (ask before anything destructive, prod or outward-facing).',
+      ...(myRole.repo ? [
+        `That is one area of ${myRole.repo}, claimed by this session. Pass work for another area to the session holding it.`,
+      ] : myRole.areas?.length ? [
+        `This repo is split into areas: ${myRole.areas.map((x) => `${x.role} (${x.owns})`).join('; ')}.`,
+        'This session has claimed none, so it is a generalist. When your user says which area you look after,',
+        'run `claude-mesh role claim <area>`; it stays with this session.',
+      ] : [
+        'If your user says this session looks after one part of the repo, give that part its own role so peers',
+        'reach you and not another session here: `claude-mesh role area add --role <name> --owns "<what it covers>"`,',
+        'then `claude-mesh role claim <name>`.',
+      ]),
       '',
     ] : []),
     ...(!myRole ? [

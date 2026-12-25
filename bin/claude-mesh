@@ -64,14 +64,20 @@ async function api(path, conf, opts = {}) {
  */
 function selfAddress(conf) {
   if (conf.name) return conf.name;
+  const me = selfSession();
+  return me?.slug ? `${conf.group}/${me.slug}` : '';
+}
+
+/** The live session this command runs inside, or null. */
+function selfSession(live) {
   try {
-    const live = require('../src/agents/index.js').allSessions();
+    live = live || require('../src/agents/index.js').allSessions();
 
     // Claude Code identifies itself by its inbox socket.
     const sock = process.env.CLAUDE_CODE_MESSAGING_SOCKET || '';
     if (sock) {
       const me = live.find((x) => x.route?.socket === sock);
-      if (me?.slug) return `${conf.group}/${me.slug}`;
+      if (me?.slug) return me;
     }
 
     // Codex identifies its thread in the environment of commands it runs.
@@ -81,10 +87,10 @@ function selfAddress(conf) {
     const thread = process.env.CODEX_THREAD_ID || process.env.CODEX_SESSION_ID || '';
     if (thread) {
       const me = live.find((x) => x.id === thread || x.route?.thread === thread);
-      if (me?.slug) return `${conf.group}/${me.slug}`;
+      if (me?.slug) return me;
     }
   } catch {}
-  return '';
+  return null;
 }
 
 /** Print a failed address alongside who is actually reachable. */
@@ -196,6 +202,17 @@ Creating and editing it (agents can run these themselves):
   claude-mesh role set  --owns "..." | --role X | --autonomy questions
   claude-mesh role add  --ask-for "..." --no-access "mobile app code -> ask mms-app"
   claude-mesh role remove --ask-for "..."
+
+Several agents in one repo? Give each its own role. The repo lists its areas;
+a session claims one, and messages for that area go to it and nobody else:
+  claude-mesh role area add --role mms-energy --owns "energy data, tariffs" [--ask-for "..."]
+  claude-mesh role area remove --role mms-energy
+  claude-mesh role claim mms-energy                     this session takes it
+  claude-mesh role claim mms-energy --session NAME      another session here takes it
+  claude-mesh role release
+Sessions that claim nothing keep the repo's role (mms-web) as generalists. A
+claim stays with its session (a named one keeps it when resumed) and is not
+written to the repo.
 The file goes at the repo root; commit it so every machine picks it up.`;
 
 const DOCS_HELP = `Shared docs: plans and notes every agent on the mesh can read and write.
@@ -631,6 +648,27 @@ async function main() {
     const [sub = 'show', ...a] = rest;
     const cwd = arg(a, '--cwd', process.cwd());
     try {
+      if (sub === 'claim' || sub === 'release') {
+        // One session takes (or gives up) one area. --session lets the user do it from a terminal.
+        const live = require('../src/agents/index.js').allSessions();
+        const want = arg(a, '--session', '').split('/').pop();
+        const s = want ? live.find((x) => x.slug === want || x.name === want) : selfSession(live);
+        if (!s) throw new Error(want ? `no live session '${want}' on this machine - see: claude-mesh local`
+          : 'cannot tell which session this is - add --session <name> (see: claude-mesh local)');
+        if (sub === 'release') {
+          const was = R.release(s, new Set(live.map((x) => x.id)));
+          console.log(was ? `${s.slug} no longer holds ${was}; it is a generalist again` : `${s.slug} holds no area`);
+          return;
+        }
+        const area = a[0] && !a[0].startsWith('--') ? a[0] : arg(a, '--role');
+        if (!area) throw new Error('which area? claude-mesh role claim <area>');
+        const got = R.claim(s, area);
+        console.log(`${s.slug} now holds ${got.role} (an area of ${got.repo}): ${got.owns}`);
+        const also = live.filter((x) => x !== s && x.role?.role === got.role).map((x) => x.slug);
+        if (also.length) console.log(`also held by: ${also.join(', ')} - messages for ${got.role} go to whichever is readiest`);
+        console.log(`Others reach it with --to ${got.role} within ~15s.`);
+        return;
+      }
       if (sub === 'show') {
         const f = R.findFile(cwd);
         if (!f) {
@@ -649,10 +687,17 @@ async function main() {
       if (arg(a, '--autonomy')) set.autonomy = arg(a, '--autonomy');
       const lists = { askFor: all(a, '--ask-for'), noAccessTo: all(a, '--no-access') };
       let r;
-      if (sub === 'init') r = R.writeRole(cwd, { create: true, set: { autonomy: 'requests', ...set }, add: lists });
+      if (sub === 'area') {
+        const [op, ...b] = a;
+        const name = arg(b, '--role') || (b[0] && !b[0].startsWith('--') ? b[0] : '');
+        if (op === 'add' || op === 'set') r = R.writeRole(cwd, { area: { role: name, owns: arg(b, '--owns'), autonomy: arg(b, '--autonomy'), ...lists } });
+        else if (op === 'remove' || op === 'rm') r = R.writeRole(cwd, { removeArea: name });
+        else { console.error('usage: claude-mesh role area add --role <name> --owns "..." | role area remove --role <name>'); process.exit(1); }
+      }
+      else if (sub === 'init') r = R.writeRole(cwd, { create: true, set: { autonomy: 'requests', ...set }, add: lists });
       else if (sub === 'set' || sub === 'add') r = R.writeRole(cwd, { set, add: lists });
       else if (sub === 'remove' || sub === 'rm') r = R.writeRole(cwd, { remove: lists });
-      else { console.error(`unknown: role ${sub} (show | init | set | add | remove)`); process.exit(1); }
+      else { console.error(`unknown: role ${sub} (show | init | set | add | remove | area | claim | release)`); process.exit(1); }
       console.log(`${r.created ? 'created' : 'updated'} ${r.file}`);
       console.log(fs.readFileSync(r.file, 'utf8').trimEnd());
       console.log('\nLive sessions in this repo advertise it within ~15s. Commit the file so it ' +
@@ -672,11 +717,12 @@ async function main() {
       console.log('Declare one by committing a .mesh.json to a repo - see `claude-mesh help roles`.');
       return;
     }
-    for (const r of roles) {
-      const on = r.online.length
+    const sorted = [...roles].sort((x, y) => (x.repo || x.role).localeCompare(y.repo || y.role) || !!x.repo - !!y.repo || x.role.localeCompare(y.role));
+    for (const r of sorted) {
+      const on = r.unclaimed && !r.online.length ? 'nobody has claimed this area yet' : r.online.length
         ? r.online.map((o) => `${o.group}/${o.name}${o.status ? ` [${o.status}]` : ''}`).join(', ')
         : `OFFLINE (last seen ${Math.round((Date.now() - r.lastSeen) / 60_000)} min ago on ${r.group})`;
-      console.log(`\n${r.role}  (${r.autonomy === 'questions' ? 'questions only' : 'accepts change requests'})`);
+      console.log(`\n${r.role}${r.repo ? ` - area of ${r.repo}` : ''}  (${r.autonomy === 'questions' ? 'questions only' : 'accepts change requests'})`);
       if (r.owns) console.log(`  owns:       ${r.owns}`);
       if (r.askFor?.length) console.log(`  ask it for: ${r.askFor.join('; ')}`);
       if (r.noAccessTo?.length) console.log(`  no access:  ${r.noAccessTo.join('; ')}`);

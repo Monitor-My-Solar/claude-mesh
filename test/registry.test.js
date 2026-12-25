@@ -613,6 +613,79 @@ test('approval: covers the shared doc version it was approved at', async () => {
   assert.ok(require('../src/relay.js').envelopeFor(m).includes('ap/plan as it was at v1'));
 });
 
+// --- areas: one role per session within a repo -------------------------------
+const AREAS = [{ role: 'big-energy', owns: 'tariffs' }, { role: 'big-pay', owns: 'payments' }, { role: 'big-ui', owns: 'dashboard' }];
+const inBig = (name, area, extra = {}) => register(name, { group: 'gBig', named: true, cwd: '/apps/big',
+  role: area ? { role: area, repo: 'big', owns: AREAS.find((a) => a.role === area).owns, areas: AREAS } : { role: 'big', owns: 'all of it', areas: AREAS }, ...extra });
+const sendTo = (to) => post('/send', { to, from: 'cli', body: 'x' });
+
+test('areas: a role reaches the session that claimed it, not another in the same folder', async () => {
+  await inBig('big-gen'); await inBig('big-e', 'big-energy'); await inBig('big-p', 'big-pay');
+  assert.strictEqual((await sendTo('big-energy')).body.to, 'gbig/big-e');
+  assert.strictEqual((await sendTo('big-pay')).body.to, 'gbig/big-p');
+  assert.strictEqual((await sendTo('big')).body.to, 'gbig/big-gen', 'the repo role goes to a generalist first');
+});
+
+test('areas: an unclaimed area is listed, and asking for it names who else could help', async () => {
+  const row = (await api('/roles')).body.roles.find((r) => r.role === 'big-ui');
+  assert.ok(row && row.unclaimed && row.repo === 'big' && row.online.length === 0, JSON.stringify(row));
+  const r = await sendTo('big-ui');
+  assert.strictEqual(r.status, 404);
+  assert.ok(/has not been claimed by any session yet.*Nothing was sent/.test(r.body.error), r.body.error);
+  assert.strictEqual(r.body.online[0], 'gbig/big-gen (role big)', 'generalists are suggested first');
+});
+
+test('areas: a specialist going offline never hands its mail to another specialist', async () => {
+  await api('/deregister', { method: 'POST', body: JSON.stringify({ name: 'big-p' }) });
+  const r = await sendTo('big-pay');
+  assert.strictEqual(r.status, 404);
+  assert.ok(/held by no session online - last seen/.test(r.body.error), r.body.error);
+  assert.ok(!(await api('/roles')).body.roles.find((x) => x.role === 'big-pay').unclaimed, 'it was held, so it is offline, not unclaimed');
+});
+
+test('areas: the area list is not carried on peers or in messages', async () => {
+  await sendTo('big-energy');
+  assert.ok((await api('/peers')).body.peers.every((p) => !p.role?.areas), 'areas leaked onto /peers');
+  const m = (await drain('r1')).find((x) => x.to === 'big-e');
+  assert.ok(m && m.toRole.repo === 'big' && !m.toRole.areas, JSON.stringify(m?.toRole));
+});
+
+test('areas + docs: generalists hear about a specialist\'s edit; nobody is pinged about their own', async () => {
+  await inBig('big-gen', null, { relay: 'rGen' }); await inBig('big-e', 'big-energy', { relay: 'rE' });
+  await drain('rGen'); await drain('rE');
+  await post('/docs/put', { name: 'big/plan', from: 'gBig/big-gen', body: 'one\n' });          // subscribes role:big
+  await post('/docs/append', { name: 'big/plan', from: 'gBig/big-e', body: 'from energy' });     // subscribes role:big-energy
+  await sleepMs(400);
+  assert.strictEqual(docMsgs(await drain('rGen'), 'big/plan').length, 1, 'the generalist was not told');
+  assert.strictEqual(docMsgs(await drain('rE'), 'big/plan').length, 0, 'the editor was pinged');
+  await post('/docs/append', { name: 'big/plan', from: 'gBig/big-gen', body: 'from general' });
+  await sleepMs(400);
+  assert.strictEqual(docMsgs(await drain('rE'), 'big/plan').length, 1, 'the specialist was not told');
+  // Only the specialist is left: role:big now resolves to it.
+  await api('/deregister', { method: 'POST', body: JSON.stringify({ name: 'big-gen' }) });
+  await post('/docs/append', { name: 'big/plan', from: 'gBig/big-e', body: 'again' });
+  await sleepMs(400);
+  assert.strictEqual(docMsgs(await drain('rE'), 'big/plan').length, 0, 'pinged about its own edit through the repo role');
+});
+
+test('areas + docs: notices missed by a whole repo reach whoever is back first', async () => {
+  await api('/deregister', { method: 'POST', body: JSON.stringify({ name: 'big-e' }) });
+  await post('/docs/append', { name: 'big/plan', from: 'cli', body: 'while you were all out' });
+  await sleepMs(400);
+  await inBig('big-p', 'big-pay', { relay: 'rP' });
+  const got = docMsgs(await drain('rP'), 'big/plan');
+  assert.ok(got.length === 1 && got[0].body.includes('while role big was offline'), JSON.stringify(got));
+  await api('/deregister', { method: 'POST', body: JSON.stringify({ name: 'big-p' }) });
+  await inBig('big-e', 'big-energy');
+  await inBig('big-gen');
+});
+
+test('areas: with no generalist left, the repo role falls back to someone in the repo', async () => {
+  await api('/deregister', { method: 'POST', body: JSON.stringify({ name: 'big-gen' }) });
+  const r = await sendTo('big');
+  assert.strictEqual(r.body.to, 'gbig/big-e'); assert.strictEqual(r.body.viaRole, 'big');
+});
+
 // --- activity log and queue ---------------------------------------------------
 test('activity: records who messaged whom, never the text, and pages by seq', async () => {
   await register('acta', { group: 'gA', relay: 'rActA' });

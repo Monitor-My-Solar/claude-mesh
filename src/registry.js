@@ -109,7 +109,24 @@ function resolveTarget(peers, to, toGroup, roles) {
   const want = String(rr).toLowerCase();
   const byRole = all.filter((p) => p.role?.role === want && (!rg || sameGroup(p.group, rg)));
   if (byRole.length) return { name: pickForRole(byRole).name, viaRole: want };
+  // Asked for a repo, and everyone in it has taken an area: any of them knows
+  // the repo better than nobody. The reverse is an error below, not a guess:
+  // a question for one specialist must not land on another.
+  const inRepo = all.filter((p) => p.role?.repo === want && (!rg || sameGroup(p.group, rg)));
+  if (inRepo.length) return { name: pickForRole(inRepo).name, viaRole: want };
   const known = roles && roles.get(want);
+  if (known?.repo) {
+    const near = all.filter((p) => !p.guest && (p.role?.role === known.repo || p.role?.repo === known.repo))
+      .sort((a, b) => (b.role.role === known.repo) - (a.role.role === known.repo));
+    return {
+      error: `role '${want}' (an area of ${known.repo}${known.owns ? `: ${known.owns}` : ''}) ` +
+             (known.unclaimed ? 'has not been claimed by any session yet'
+               : `is held by no session online - last seen ${Math.round((Date.now() - known.lastSeen) / 60_000)} min ago on ${known.group}`) +
+             (near.length ? `. Nothing was sent. If it can't wait, ask a session below from the same repo and say which area it is about`
+               : `. Ask your user to open an agent session in ${known.cwd || known.repo}`),
+      online: near.map((p) => `${p.group}/${p.name} (role ${p.role.role})`),
+    };
+  }
   if (known) {
     const ago = Math.round((Date.now() - known.lastSeen) / 60_000);
     return {
@@ -164,7 +181,17 @@ function createRegistry({ token = process.env.MESH_TOKEN || '', allowInsecure = 
   const roles = new Map();
   const noteRole = (p) => {
     if (!p.role?.role) return;
-    roles.set(p.role.role, { ...p.role, group: p.group, cwd: p.cwd, kind: p.kind, lastSeen: p.seen });
+    const { areas, ...mine } = p.role;
+    const where = { group: p.group, cwd: p.cwd, kind: p.kind, lastSeen: p.seen };
+    roles.set(mine.role, { ...mine, ...where });
+    // Areas nobody has claimed are listed too, so a sender hears "nobody holds
+    // that yet" rather than "unknown peer". Never overwrites one that was held.
+    for (const a of areas || []) {
+      const had = roles.get(a.role);
+      if (a.role !== mine.role && (!had || had.unclaimed))
+        roles.set(a.role, { role: a.role, owns: a.owns, askFor: [], noAccessTo: [], autonomy: mine.autonomy,
+                            repo: mine.repo || mine.role, unclaimed: true, ...where });
+    }
   };
   const rate = new Map();    // "from" and "from>to" -> [timestamps]
   const inflight = new Map();// msg id -> {msg, relay, sentAt, attempts}
@@ -357,7 +384,8 @@ function createRegistry({ token = process.env.MESH_TOKEN || '', allowInsecure = 
       persist();
     }
     // Forget roles nobody has held for a month (a repo renamed or retired).
-    for (const [r, v] of roles) if (v.lastSeen < Date.now() - 30 * 86_400_000) roles.delete(r);
+    // An unclaimed area goes a day after its repo stops declaring it.
+    for (const [r, v] of roles) if (v.lastSeen < Date.now() - (v.unclaimed ? 1 : 30) * 86_400_000) roles.delete(r);
     // A parked reply nobody collected (its waiter vanished between hops).
     for (const [id, m] of replies) if (m.ts < Date.now() - 10 * 60_000) replies.delete(id);
     for (const mp of [guestSent, guestInbound]) for (const [id, v] of mp) if (v.ts < Date.now() - 7 * 86_400_000) mp.delete(id);
@@ -848,6 +876,9 @@ function createRegistry({ token = process.env.MESH_TOKEN || '', allowInsecure = 
             seen:   Date.now(),
           });
           noteRole(peers.get(name));
+          // The area list now lives in `roles`; kept on the peer it would ride along
+          // with every message and show guests how the repo is divided up.
+          if (peers.get(name).role) delete peers.get(name).role.areas;
           docSubs.onRegister(peers.get(name));
           wake();
           persist();

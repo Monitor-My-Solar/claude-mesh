@@ -13,7 +13,8 @@
  *
  * Subscribers are ROLES when the session has one (role:mms-app): sessions come
  * and go, the repo's role does not. A session without a role subscribes as
- * itself (session:<name>).
+ * itself (session:<name>). A session that claimed an area of a repo subscribes
+ * as that area; the repo's own role stays with the repo's generalists.
  *
  * Writes are debounced per (subscriber, doc): a burst of edits becomes one
  * message with the combined diff, sent after DEBOUNCE_MS of quiet (at most
@@ -171,6 +172,9 @@ function createDocSubs({ peers, resolve, enqueue, persist }) {
     pending.delete(id);
     const diff = n.removed ? null : summarizeDiff(n.prev, n.body);
     const target = targetFor(n.key);
+    // A repo's role can resolve to a specialist when no generalist is online:
+    // never tell that session about an edit only it made.
+    if (target && n.writers.size === 1 && n.writers.has(target)) return;
     if (!target) {
       // Nobody holding this role/session is online: keep it for the next one.
       const q = (offline.get(n.key) || []).filter((x) => x.doc !== n.doc);
@@ -204,12 +208,13 @@ function createDocSubs({ peers, resolve, enqueue, persist }) {
       let n = pending.get(id);
       if (!n) {
         n = { key, doc, pattern, prev, fromV: Math.max(1, (version || 1) - 1), first: Date.now(),
-              by: new Set(), ops: new Set() };
+              by: new Set(), ops: new Set(), writers: new Set() };
         if (version === 1) n.fromV = 0;
         pending.set(id, n);
       }
       n.body = body; n.toV = version; n.removed = removed;
       n.by.add(by); if (op) n.ops.add(op);
+      n.writers.add(resolve(byAddr || by) || '');
       n.byAddr = byAddr || n.byAddr;
       clearTimeout(n.timer);
       const wait = Math.max(0, Math.min(DEBOUNCE_MS, n.first + MAX_WAIT_MS - Date.now()));
@@ -222,7 +227,8 @@ function createDocSubs({ peers, resolve, enqueue, persist }) {
   /** A session (re)registered: hand it whatever its role/name missed. */
   function onRegister(p) {
     seen.set(`session:${p.name}`, Date.now());
-    const keys = [`session:${p.name}`, ...(p.role?.role ? [`role:${p.role.role}`] : [])];
+    // A repo's missed notices go to whoever from it is back first, area or not.
+    const keys = [`session:${p.name}`, ...[p.role?.role, p.role?.repo].filter(Boolean).map((r) => `role:${r}`)];
     for (const key of keys) {
       const q = (offline.get(key) || []).filter((x) => Date.now() - x.ts < OFFLINE_TTL);
       if (!q.length) { offline.delete(key); continue; }

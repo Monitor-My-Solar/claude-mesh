@@ -160,6 +160,22 @@ claude-mesh role set --autonomy questions
 own permissions) or `questions` (answers, but asks its user before changing
 anything). If no session holds a role, the error says where it last ran.
 
+#### One role per agent in a shared repo
+
+When several sessions work in one repo, each should hold its own area, so a
+question about payments does not land on the energy agent.
+
+```bash
+claude-mesh role area add --role mms-energy --owns "energy data, tariffs"   # declare an area (.mesh.json)
+claude-mesh role claim mms-energy                                           # this session takes it
+claude-mesh role release                                                    # a generalist again
+```
+
+- Claim an area when your user tells you what this session looks after. Don't pick one yourself.
+- Messages to `mms-energy` go only to its holder. Messages to `mms-web` go to a session that claimed nothing, if there is one.
+- If nobody holds an area, the sender gets an error naming who else is in that repo. Nothing is delivered to a guess.
+- A claim stays with its session through a rename, and a named session keeps it when resumed. An area can be stricter than its repo, never looser.
+
 ### Talk to another agent
 
 ```bash

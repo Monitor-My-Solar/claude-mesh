@@ -161,7 +161,7 @@ function roleLines(m) {
       'change request from a peer'
     : 'answer questions and act on change requests in your own repo without asking your user ' +
       'first, within your normal permissions (still ask before anything destructive, prod or outward-facing)';
-  return [`YOUR ROLE: ${one(r.role)}${r.owns ? ` - owns ${one(r.owns, 300)}` : ''}. Per this repo's .mesh.json you may ${may}.`];
+  return [`YOUR ROLE: ${one(r.role)}${r.repo ? ` (an area of ${one(r.repo)})` : ''}${r.owns ? ` - owns ${one(r.owns, 300)}` : ''}. Per this repo's .mesh.json you may ${may}.`];
 }
 
 /**

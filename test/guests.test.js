@@ -53,6 +53,17 @@ test('guest port: only guest keys - not the machine token, not anonymous', async
   assert.strictEqual(ok.body.peers, undefined, 'guest must not learn the roster size');
 });
 
+test('guest: a key for a repo role does not reach a session that claimed one area of it', async () => {
+  await reg('fw-specialist', { role: { role: 'fw-radio', repo: 'fw', owns: 'radio' } });
+  assert.strictEqual((await post('/send', { to: 'fw', from: 'x', body: 'hi' }, KEY, gbase)).status, 403);
+  assert.strictEqual((await post('/send', { to: 'fw-radio', from: 'x', body: 'hi' }, KEY, gbase)).status, 403);
+  await reg('fw-general', { role: { role: 'fw', owns: 'firmware', areas: [{ role: 'fw-radio', owns: 'SECRET-AREA' }] } });
+  const seen = (await gapi('/peers')).body.peers;
+  assert.ok(seen.some((p) => p.name === 'fw-general') && !JSON.stringify([seen, (await gapi('/roles')).body]).includes('SECRET-AREA'), 'a guest can see how the repo is divided');
+  await post('/deregister', { name: 'fw-general' });
+  await post('/deregister', { name: 'fw-specialist' });
+});
+
 test('guest port: no dashboard, login, approve, guest admin or join', async () => {
   for (const p of ['/', '/ui', '/login', '/setup', '/approve?id=x', '/guests']) {
     const r = await gapi(p);

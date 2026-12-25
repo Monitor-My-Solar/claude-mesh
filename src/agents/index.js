@@ -9,6 +9,7 @@
  */
 const claude = require('./claude.js');
 const codex = require('./codex.js');
+const { applyClaims } = require('../role.js');
 
 const ADAPTERS = [claude, codex];
 const byKind = new Map(ADAPTERS.map((a) => [a.KIND, a]));
@@ -20,7 +21,7 @@ function allSessions() {
     try { out.push(...a.sessions()); }
     catch (e) { console.error(`[mesh] ${a.KIND} discovery failed: ${e.message}`); }
   }
-  return out;
+  return applyClaims(out);      // repo role -> the area this session claimed, if any
 }
 
 function adapterFor(kind) {
