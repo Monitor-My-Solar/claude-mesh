@@ -282,7 +282,8 @@ test('dashboard: making a key needs a signed-in user and the password; revoking 
   await form('/guests', { action: 'revoke', id: 'eve' }, cookie);
   assert.strictEqual((await gapi('/health', {}, key)).status, 401, 'revoked key still works');
   assert.ok(!(await api('/peers')).body.peers.some((p) => p.name === 'eve-evebox'), 'revoked guest session kept');
-  assert.ok(!fs.readFileSync(process.env.MESH_GUESTS, 'utf8').includes(key.split('_').pop()), 'raw key stored');
+  assert.ok(key.startsWith('mg_eve_') && key.length > 30);   // the secret may itself contain _
+  assert.ok(!fs.readFileSync(process.env.MESH_GUESTS, 'utf8').includes(key.slice('mg_eve_'.length)), 'raw key stored');
 });
 
 (async () => {
