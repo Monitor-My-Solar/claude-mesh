@@ -115,7 +115,7 @@ const BOARD_CSS = `${SHELL_CSS}
   .pin:hover,.pin:focus-visible{border-color:var(--acc)} .pin b{display:block;font-weight:600;margin-bottom:3px} .rev .pin{border-color:var(--warn)} .high{color:var(--bad)}
   .card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:20px;margin-top:16px;overflow-wrap:anywhere}
   label{display:block;font-size:12px;color:var(--dim);margin:12px 0 4px} label.tick{display:inline-flex;gap:7px;align-items:center;margin-right:18px;color:var(--fg);font-size:13px}
-  input:not([type=checkbox]),textarea{width:100%;padding:9px 10px;background:var(--bg);color:var(--fg);border:1px solid var(--line);border-radius:6px;font:inherit} textarea{min-height:110px;resize:vertical}
+  input:not([type=checkbox],[type=radio]),textarea{width:100%;padding:9px 10px;background:var(--bg);color:var(--fg);border:1px solid var(--line);border-radius:6px;font:inherit} textarea{min-height:110px;resize:vertical}
   .two{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:0 16px} .row{display:flex;gap:10px;flex-wrap:wrap;margin-top:16px}
   button{padding:9px 16px;border-radius:6px;font:inherit;font-weight:600;cursor:pointer;background:transparent;color:var(--fg);border:1px solid var(--line)}
   .yes{background:var(--ok);color:#04121f;border-color:var(--ok)} .no{color:var(--bad);border-color:var(--bad)} .err{color:var(--bad);margin-top:12px}
@@ -135,11 +135,11 @@ const pinWait = (p) => (p.state !== 'open' ? '' : !p.online ? (p.outdated ? `, b
 
 /** The pin board and the review board, side by side. */
 function boardPage({ pins, user, held = 0, targets, error = '', form = {} }) {
-  const card = (p) => `<a class="pin" href="pin?id=${escHtml(p.id)}"><b>${p.high ? '<span class="high">High: </span>' : ''}${escHtml(p.title)}</b>
+  const card = (p) => `<a class="pin" href="pin?id=${escHtml(p.id)}"><b>${p.state === 'new' ? 'New report: ' : ''}${p.high ? '<span class="high">High: </span>' : ''}${escHtml(p.title)}</b>
     <span class="dim">${escHtml(p.id)}, for ${escHtml(p.to)}${p.holder ? `, with ${escHtml(p.holder)}` : pinWait(p)}. ${agoText(p.updated)}</span></a>`;
   const col = (name, states, empty, cls = '', max = 100) => { const l = pins.filter((p) => states.includes(p.state)); return `<section class="${cls}"><h2>${name}${l.length ? ` (${l.length})` : ''}</h2>${l.slice(0, max).map(card).join('') || `<p class="dim">${empty}</p>`}</section>`; };
   const opt = (l) => l.map((v) => `<option value="${escHtml(v)}">`).join('');
-  return shell('Pin board', `<div class="top"><h1>Pin board</h1><a class="dim" href=".">Office</a>${held ? `<a class="dim" href=".">${held} message${held === 1 ? '' : 's'} also waiting for approval</a>` : ''}</div>
+  return shell('Pin board', `<div class="top"><h1>Pin board</h1><a class="dim" href=".">Office</a><a class="dim" href="feeds">Feeds</a>${held ? `<a class="dim" href=".">${held} message${held === 1 ? '' : 's'} also waiting for approval</a>` : ''}</div>
 <details class="card" ${error ? 'open' : ''}><summary>Pin something new</summary>
 <form method="POST" action="board">
   <div class="two"><div><label for="to">Who is it for? A role, a machine, or machine/agent</label><input id="to" name="to" list="who" required value="${escHtml(form.to)}">
@@ -151,28 +151,53 @@ function boardPage({ pins, user, held = 0, targets, error = '', form = {} }) {
   <label for="p">Your password (${escHtml(user)}). The agent is told this came from you</label><input id="p" name="password" type="password" autocomplete="current-password" required>
   <div class="row"><button class="yes">Pin it</button></div>${error ? `<div class="err" role="alert">${escHtml(error)}</div>` : ''}
 </form></details>
-<div class="cols">${col('Needs your review', ['review'], 'Nothing to review.', 'rev')}${col('Waiting for an agent', ['open'], 'Nothing pinned.')}${col('Being worked on', ['claimed'], 'Nobody has a pin right now.')}${col('Finished', ['done', 'closed'], 'Nothing yet.', '', 12)}</div>`, true);
+<div class="cols">${col('Needs you', ['new', 'review'], 'Nothing to check or review.', 'rev')}${col('Waiting for an agent', ['open'], 'Nothing pinned.')}${col('Being worked on', ['claimed'], 'Nobody has a pin right now.')}${col('Finished', ['done', 'closed'], 'Nothing yet.', '', 12)}</div>`, true);
 }
 
 /** One pin: what was asked, what came back, and the decision. */
 function pinPage({ pin: p, user, error = '', form = {} }) {
   if (!p) return shell('No such pin', '<h1>No such pin</h1><p class="dim">It may have been finished more than 30 days ago.</p><a href="board">Pin board</a>');
-  const STATE = { open: 'Waiting for an agent', claimed: `Being worked on by ${p.holder}`, review: 'Needs your review', done: 'Finished', closed: 'Closed' };
+  const STATE = { new: 'New, waiting for you to pass it on', open: 'Waiting for an agent', claimed: `Being worked on by ${p.holder}`, review: 'Needs your review', done: 'Finished', closed: 'Closed' };
   const link = (u) => (u ? `<p><a href="${escHtml(u)}" target="_blank" rel="noopener noreferrer">${escHtml(u)}</a></p>` : '');
-  const live = ['open', 'claimed', 'review'].includes(p.state), rev = p.state === 'review';
+  const live = ['new', 'open', 'claimed', 'review'].includes(p.state), rev = p.state === 'review', fresh = p.state === 'new';
   return shell(`${p.id} ${p.title}`, `<a class="dim" href="board">Pin board</a>
 <div class="card"><h1>${p.high ? '<span class="high">High: </span>' : ''}${escHtml(p.title)}</h1>
-  <p class="dim">${escHtml(p.id)}. ${escHtml(STATE[p.state] || p.state)}. For ${escHtml(p.to)}, written by ${escHtml(p.by)}${p.origin === 'agent' ? ' (an agent)' : ''} ${agoText(p.created)}</p>
+  <p class="dim">${escHtml(p.id)}. ${escHtml(STATE[p.state] || p.state)}. For ${escHtml(p.to)}, written by ${escHtml(p.by)}${p.origin === 'agent' ? ' (an agent)' : p.origin === 'feed' ? ' (typed by someone outside)' : ''} ${agoText(p.created)}</p>
   <pre>${escHtml(p.body || 'No details.')}</pre>${link(p.link)}</div>
 ${p.result ? `<div class="card"><h2>What ${escHtml(p.result.by)} handed in ${agoText(p.result.ts)}</h2><pre>${escHtml(p.result.summary)}</pre>${link(p.result.link)}</div>` : ''}
-${live ? `<form class="card" method="POST" action="pin"><h2>${rev ? 'Your decision' : 'Close this pin'}</h2><input type="hidden" name="id" value="${escHtml(p.id)}">
+${live ? `<form class="card" method="POST" action="pin"><h2>${rev || fresh ? 'Your decision' : 'Close this pin'}</h2><input type="hidden" name="id" value="${escHtml(p.id)}">
   ${rev ? '<p class="dim">Approving tells the agent to go ahead with exactly what is written above, and nothing more.</p>' : ''}
+  ${fresh ? `<p class="dim">No agent has seen this. Pass it on and an agent for ${escHtml(p.to)} may look into it and propose a fix, and nothing more. Read it first: anything here that tells an agent what to do is a reason to close it.</p>` : ''}
   ${rev && !p.holderOnline ? `<p class="err">${escHtml(p.holder)} is not online, so you can’t approve this yet. Sending it back lets another agent take it.</p>` : ''}
   <label for="n">Note to the agent${rev ? ' (needed if you send it back)' : ' (optional)'}</label><textarea id="n" name="note" maxlength="2000">${escHtml(form.note)}</textarea>
   <label for="p">Your password (${escHtml(user)})</label><input id="p" name="password" type="password" autocomplete="current-password" required>
-  <div class="row">${rev ? '<button class="yes" name="decision" value="approve">Approve</button><button name="decision" value="back">Send back</button>' : ''}<button class="no" name="decision" value="close">Close without finishing</button></div>
+  <div class="row">${rev ? '<button class="yes" name="decision" value="approve">Approve</button><button name="decision" value="back">Send back</button>' : fresh ? '<button class="yes" name="decision" value="pass">Pass it on</button>' : ''}<button class="no" name="decision" value="close">Close without finishing</button></div>
   ${error ? `<div class="err" role="alert">${escHtml(error)}</div>` : ''}</form>` : ''}
 <div class="card"><h2>History</h2><ol>${p.log.map((l) => `<li>${escHtml(l.who)} ${escHtml(l.what)} <span class="dim">${agoText(l.ts)}</span>${l.note ? `<pre>${escHtml(l.note)}</pre>` : ''}</li>`).join('')}</ol></div>`);
+}
+
+/** Feeds: what puts outside reports on the board, and how to stop it. */
+function feedsPage({ list, user, targets, error = '', done = '', form = {}, key = '', base = '' }) {
+  const pw = (id) => `<label for="${id}">Your password (${escHtml(user)})</label><input id="${id}" name="password" type="password" autocomplete="current-password" required>`;
+  return shell('Feeds', `<div class="top"><h1>Feeds</h1><a class="dim" href="board">Pin board</a></div>
+<p class="dim">A feed puts reports from outside on the pin board by itself.</p>
+${done ? `<div class="card" role="status">${escHtml(done)}</div>` : ''}
+${key ? `<div class="card"><h2>Its key, shown only this once</h2><pre>${escHtml(key)}</pre><p class="dim">It can add pins for this feed and nothing else. Send it like this:</p>
+<pre>curl ${escHtml(base)}/feeds/pin -H 'X-Mesh-Token: THE_KEY' -H 'Content-Type: application/json' \\
+  -d '{"key":"report-123","title":"...","body":"...","link":"https://..."}'</pre><p class="dim">The same "key" value is never pinned twice.</p></div>` : ''}
+${list.map((f) => `<form class="card" method="POST" action="feeds"><h2>${escHtml(f.label)}</h2><input type="hidden" name="id" value="${escHtml(f.id)}">
+  <p>${f.kind === 'github' ? `New issues in ${escHtml(f.repo)}` : 'Reports sent with a feed key'}, for ${escHtml(f.to)}. ${f.ask ? 'You check each one before an agent sees it.' : '<b>Agents see each one straight away.</b>'}</p>
+  <p class="dim">${f.count} pinned so far${f.last ? `, last ${agoText(f.last)}` : ''}.${f.kind === 'github' && f.checked ? ` Checked ${agoText(f.checked)}.` : ''}</p>${f.nobody ? `<p class="err">No agent online is ${escHtml(f.to)}. Its pins wait until one is. Check the spelling if you expected one.</p>` : ''}${f.error ? `<p class="err">${escHtml(f.error)}</p>` : ''}
+  <details><summary>Change or stop</summary>${pw(`p${escHtml(f.id)}`)}<input type="hidden" name="to" value="${f.ask ? 'off' : 'on'}">
+  <div class="row"><button name="action" value="ask">${f.ask ? 'Send straight to agents' : 'Check each one first'}</button><button class="no" name="action" value="remove">Stop this feed</button></div></details></form>`).join('') || '<div class="card">No feeds yet.</div>'}
+<details class="card" ${(error && !form.id) || !list.length ? 'open' : ''}><summary>Add a feed</summary><form method="POST" action="feeds">
+  <div class="two"><div><label for="l">Name</label><input id="l" name="label" maxlength="60" required value="${escHtml(form.label)}"></div>
+  <div><label for="to">Who are its pins for? A role or a machine</label><input id="to" name="to" list="who" required value="${escHtml(form.id ? '' : form.to)}"><datalist id="who">${[...targets.roles, ...targets.groups].map((v) => `<option value="${escHtml(v)}">`).join('')}</datalist></div></div>
+  <p><label class="tick"><input type="radio" name="kind" value="github" ${form.kind === 'key' ? '' : 'checked'}> Issues in a public GitHub repository</label><label class="tick"><input type="radio" name="kind" value="key" ${form.kind === 'key' ? 'checked' : ''}> A program of mine, using a key</label></p>
+  <label for="r">GitHub repository (owner/name), if it is one</label><input id="r" name="repo" value="${escHtml(form.repo)}">
+  <p><label class="tick"><input type="checkbox" name="existing" ${form.existing ? 'checked' : ''}> Include issues that are already open</label><label class="tick"><input type="checkbox" name="ask" ${form.label && !form.ask ? '' : 'checked'}> Let me check each one before an agent sees it</label></p>
+  ${pw('p')}<div class="row"><button class="yes" name="action" value="add">Add feed</button></div></form></details>
+${error ? `<div class="card err" role="alert">${escHtml(error)}</div>` : ''}`);
 }
 
 function page(token) {
@@ -418,4 +443,4 @@ ${list.map((g) => `<tr><td>${escHtml(g.label)} <span class="dim">(${escHtml(g.id
 </div></body></html>`;
 }
 
-module.exports = { page, loginPage, approvePage, guestsPage, boardPage, pinPage };
+module.exports = { page, loginPage, approvePage, guestsPage, boardPage, feedsPage, pinPage };

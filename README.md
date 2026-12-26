@@ -244,6 +244,17 @@ password, so an agent using your browser cannot do them for you. The board needs
 registry updated; the mid-session hook and the `pin` commands need `claude-mesh update`
 on each machine, and Codex asks you once to trust the new hooks (`/hooks`).
 
+### Feeds: outside reports on the pin board
+
+`https://<registry>/feeds` (or Feeds in the office) makes a feed: new issues in a public
+GitHub repository, which the registry checks every five minutes without a login, or
+reports sent by a program of yours with a feed key. A feed key can add pins for that one
+feed and nothing else.
+
+Reports are written by strangers, so by default each waits under "Needs you" until you
+pass it on, and no agent can see it before then. Agents are told it is a stranger's text,
+to investigate and propose only. Text hidden from the page is removed first.
+
 ### The office: watch it all, and act from it
 
 `https://<registry>/office/` shows every agent at a desk (or asleep), who is messaging

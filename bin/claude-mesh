@@ -858,7 +858,7 @@ async function main() {
     }
     if (!r.events.length) return console.log(`(no messages on record${who ? ` for ${who}` : ''})`);
     const verb = { message: '', held: '  waiting for approval', approved: '  approved by the user', rejected: '  rejected by the user' };
-    const PIN = { pin: 'pinned', 'pin-offer': 'was offered', 'pin-claim': 'took', 'pin-review': 'handed in', 'pin-done': 'finished', 'pin-back': 'back on the board' };
+    const PIN = { pin: 'pinned', 'pin-new': 'reported from outside', 'pin-offer': 'was offered', 'pin-claim': 'took', 'pin-review': 'handed in', 'pin-done': 'finished', 'pin-back': 'back on the board' };
     for (const e of [...r.events].reverse())
       if (PIN[e.type]) console.log(`  ${ago(e.ts).padStart(8)}  ${e.from || e.to || 'pin board'}: ${PIN[e.type]} ${e.id}`); else
       console.log(`  ${ago(e.ts).padStart(8)}  ${e.from || '(unregistered sender)'} -> ${e.to || '(a waiting ask)'}  ` +

@@ -18,6 +18,7 @@ const { createStore, slugName, MAX_DOC } = require('./docs.js');
 const { createDocSubs } = require('./docsub.js');
 const G = require('./guests.js');
 const { createPins } = require('./pins.js');
+const { createFeeds } = require('./feeds.js');
 const { createOffice } = require('./office.js');
 
 /** What a guest key may call; everything else is refused before any handler. */
@@ -51,7 +52,7 @@ const oneLine = (v, max) => String(v ?? '').replace(/[\u0000-\u001f\u007f-\u009f
 /** Only ever redirect after login to one of our own pages. */
 function safeNext(v) {
   const s = String(v || '');
-  return /^(approve\?id=[A-Za-z0-9-]{1,40}|board|office\/|pin\?id=P\d{1,9})$/.test(s) ? s : '';
+  return /^(approve\?id=[A-Za-z0-9-]{1,40}|board|feeds|office\/|pin\?id=P\d{1,9})$/.test(s) ? s : '';
 }
 
 /** A subscription pattern: a doc name, a folder prefix ("mms/"), or "*". */
@@ -328,6 +329,10 @@ function createRegistry({ token = process.env.MESH_TOKEN || '', allowInsecure = 
     record: (type, pin, from, to) => note(type, { id: pin.id, fromAddr: from, intent: 'pin' }, to) });
   setInterval(() => pins.tick(), Number(process.env.MESH_PIN_TICK_MS || 20_000)).unref();
 
+  const feeds = createFeeds({ pin: (feed, item) => pins.create(item, { feed }), resolve: (raw) => pins.target(raw), waiting: (f) => pins.waiting(f.label), persist: () => persist() });
+  setInterval(() => feeds.pollAll(), feeds.POLL_MS).unref();
+  setTimeout(() => feeds.pollAll(), Math.min(feeds.POLL_MS, 5_000)).unref();
+
   const persist = (() => {
     let timer = null;
     return () => {
@@ -344,6 +349,7 @@ function createRegistry({ token = process.env.MESH_TOKEN || '', allowInsecure = 
             roles: [...roles.entries()],
             docSubs: docSubs.toJSON(),
             pins: pins.toJSON(),
+            feeds: feeds.toJSON(),
             held: [...held.entries()],
             bank: [...bank.entries()],
             inflight: [...inflight.entries()],
@@ -370,7 +376,7 @@ function createRegistry({ token = process.env.MESH_TOKEN || '', allowInsecure = 
     }
     for (const [k, v] of d.roles || []) if (v && v.role) roles.set(k, v);
     docSubs.restore(d.docSubs);
-    pins.restore(d.pins);
+    pins.restore(d.pins); feeds.restore(d.feeds);
     for (const [k, v] of d.held || []) if (v?.msg) held.set(k, v);
     for (const [k, v] of d.bank || []) if (Array.isArray(v) && v.length) bank.set(k, v);
     for (const e of d.activity || []) if (e?.seq > activitySeq) { activity.push(e); activitySeq = e.seq; }
@@ -487,6 +493,18 @@ function createRegistry({ token = process.env.MESH_TOKEN || '', allowInsecure = 
       req.on('end', () => resolve(Object.fromEntries(new URLSearchParams(raw))));
     });
 
+    // --- a feed key: it can add a pin for its own target, and nothing else ---
+    if (presented.startsWith('mf_')) {
+      const feed = feeds.authenticate(presented);
+      if (!feed) return reply(401, { error: 'bad feed key' });
+      if (req.method !== 'POST' || path0 !== '/feeds/pin') return reply(403, { error: 'a feed key can only add pins (POST /feeds/pin)' });
+      const chunks = []; let size = 0;
+      for await (const c of req) { size += c.length; if (size > 40_000) { reply(413, { error: 'too large' }); return req.destroy(); } chunks.push(c); }
+      let d; try { d = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { return reply(400, { error: 'bad json' }); }
+      const r = feeds.add(feed, { key: d?.key, title: d?.title, body: d?.body, link: d?.link, high: d?.high === true });
+      return r.error ? reply(r.status || 400, { error: r.error }) : reply(200, { ok: true, id: r.pin.id, existed: !!r.existed });
+    }
+
     // --- browser auth routes (no token required) ---------------------------
     const PUBLIC = ['/login', '/setup', '/logout'];
     if (!guest && PUBLIC.includes(path0)) {
@@ -582,6 +600,23 @@ function createRegistry({ token = process.env.MESH_TOKEN || '', allowInsecure = 
       if (r.error) return again(r.error);
       console.log(`pin ${r.pin.id} ${path0 === '/pin' ? form.decision : 'pinned'} by ${who.username}`);
       return redirect(`pin?id=${r.pin.id}`);
+    }
+
+    // --- feeds: signed-in browser only, password for every change ----------
+    if (!guest && path0 === '/feeds') {
+      if (!who) return redirect('login?next=feeds');
+      const view = (extra = {}) => html(200, ui.feedsPage({ list: feeds.list().map((f) => ({ ...f, nobody: ![...peers.values()].some((p) => !p.guest && [p.group, p.role?.role, p.role?.repo, `${p.group}/${p.name}`, `${p.group}/${p.role?.role}`].includes(f.to)) })), user: who.username, targets: { roles: [...roles.keys()].sort(), groups: [...new Set([...peers.values()].filter((p) => !p.guest).map((p) => p.group))].sort() }, ...extra }));
+      if (req.method === 'GET') return view();
+      if (req.method !== 'POST') return html(405, 'method not allowed');
+      const form = await readForm();
+      if (pwLocked(`u:${who.username}`)) return view({ error: 'Too many wrong passwords. Locked for 15 minutes.', form });
+      if (!users.authenticate(who.username, form.password)) { pwFail(`u:${who.username}`); return view({ error: 'Wrong password. Nothing was changed.', form }); }
+      if (form.action === 'remove') { const f = feeds.remove(String(form.id || '')); if (f) console.log(`feed ${f.id} REMOVED by ${who.username}`); return view({ done: f ? `Stopped ${f.label}. Pins it already made stay on the board.` : '' }); }
+      if (form.action === 'ask') { const f = feeds.setAsk(String(form.id || ''), form.to === 'on'); return view({ done: f ? `${f.label}: new reports ${f.ask ? 'wait for you first' : 'go straight to agents'}.` : '' }); }
+      const r = await feeds.create(form, who.username);
+      if (r.error) return view({ error: r.error, form });
+      console.log(`feed ${r.feed.id} CREATED by ${who.username} -> ${r.feed.to}`);
+      return view({ done: `${r.feed.label} is on.`, key: r.key, base: `${secure ? 'https' : 'http'}://${String(req.headers.host || '').replace(/[^\w.:-]/g, '')}` });
     }
 
     // --- the office: a live view for a signed-in browser, never a token -----
@@ -723,8 +758,9 @@ function createRegistry({ token = process.env.MESH_TOKEN || '', allowInsecure = 
       // The pin board. ?relay=ID: what each session there could take, for its hook.
       if (url.pathname === '/pins') {
         if (q.get('relay')) return reply(200, { sessions: pins.forRelay(q.get('relay')) });
-        if (q.get('id')) { const p = pins.get(q.get('id')); return p ? reply(200, { pin: pins.view(p, true) }) : reply(404, { error: 'no such pin' }); }
-        return reply(200, { pins: pins.list().map((p) => pins.view(p)) });
+        // A stranger's report nobody has passed on yet is for the user's eyes only.
+        if (q.get('id')) { const p = pins.get(q.get('id')); return p && (who || p.state !== 'new') ? reply(200, { pin: pins.view(p, true) }) : reply(404, { error: 'no such pin' }); }
+        return reply(200, { pins: pins.list().filter((p) => who || p.state !== 'new').map((p) => pins.view(p)) });
       }
 
       // Who messaged whom: ?since=SEQ for new events, ?who=ADDR for one session's.
