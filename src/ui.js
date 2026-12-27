@@ -107,6 +107,7 @@ ${done ? `<h1 class="ok">${escHtml(done)}</h1>` : !h ? '<h1>No such request</h1>
 </div></div></body></html>`;
 }
 
+const { stamp, span } = require('./time.js');
 const BOARD_CSS = `${SHELL_CSS}
   a{color:var(--acc)} .dim{color:var(--dim);font-size:12px} .wrap{max-width:1240px;margin:0 auto;padding:20px 16px 60px}
   .top{display:flex;gap:16px;align-items:baseline;flex-wrap:wrap} h1{font-size:18px;margin:0} h2{font-size:14px;margin:0 0 10px}
@@ -135,11 +136,11 @@ const pinWait = (p) => (p.state !== 'open' ? '' : !p.online ? (p.outdated ? `, b
 
 /** The pin board and the review board, side by side. */
 function boardPage({ pins, user, held = 0, targets, error = '', form = {} }) {
-  const card = (p) => `<a class="pin" href="pin?id=${escHtml(p.id)}"><b>${p.state === 'new' ? 'New report: ' : ''}${p.high ? '<span class="high">High: </span>' : ''}${escHtml(p.title)}</b>
-    <span class="dim">${escHtml(p.id)}, for ${escHtml(p.to)}${p.holder ? `, with ${escHtml(p.holder)}` : pinWait(p)}. ${agoText(p.updated)}</span></a>`;
-  const col = (name, states, empty, cls = '', max = 100) => { const l = pins.filter((p) => states.includes(p.state)); return `<section class="${cls}"><h2>${name}${l.length ? ` (${l.length})` : ''}</h2>${l.slice(0, max).map(card).join('') || `<p class="dim">${empty}</p>`}</section>`; };
+  const at = (p) => (p.lead ? 'lead' : p.state), card = (p) => `<a class="pin" href="pin?id=${escHtml(p.id)}"><b>${p.state === 'new' ? 'New report: ' : ''}${p.high ? '<span class="high">High: </span>' : ''}${escHtml(p.title)}</b>
+    <span class="dim">${escHtml(p.id)}, for ${escHtml(p.to)}${p.lead ? `, by ${escHtml(p.holder)}, waiting for ${escHtml(p.lead)}` : p.holder ? `, with ${escHtml(p.holder)}` : pinWait(p)}. ${['done', 'closed'].includes(p.state) ? `Ended ${agoText(p.updated)}` : `Pinned ${agoText(p.created)}, ${{ new: 'waiting for you', open: 'waiting', claimed: 'worked on', review: p.lead ? 'with the leader' : 'waiting for you' }[p.state]} for ${span(Date.now() - (p.since || p.updated))}`}</span></a>`;
+  const col = (name, states, empty, cls = '', max = 100) => { const l = pins.filter((p) => states.includes(at(p))); return `<section class="${cls}"><h2>${name}${l.length ? ` (${l.length})` : ''}</h2>${l.slice(0, max).map(card).join('') || `<p class="dim">${empty}</p>`}</section>`; };
   const opt = (l) => l.map((v) => `<option value="${escHtml(v)}">`).join('');
-  return shell('Pin board', `<div class="top"><h1>Pin board</h1><a class="dim" href=".">Office</a><a class="dim" href="feeds">Feeds</a>${held ? `<a class="dim" href=".">${held} message${held === 1 ? '' : 's'} also waiting for approval</a>` : ''}</div>
+  return shell('Pin board', `<div class="top"><h1>Pin board</h1><a class="dim" href=".">Office</a><a class="dim" href="teams">Teams</a><a class="dim" href="feeds">Feeds</a>${held ? `<a class="dim" href=".">${held} message${held === 1 ? '' : 's'} also waiting for approval</a>` : ''}</div>
 <details class="card" ${error ? 'open' : ''}><summary>Pin something new</summary>
 <form method="POST" action="board">
   <div class="two"><div><label for="to">Who is it for? A role, a machine, or machine/agent</label><input id="to" name="to" list="who" required value="${escHtml(form.to)}">
@@ -151,13 +152,13 @@ function boardPage({ pins, user, held = 0, targets, error = '', form = {} }) {
   <label for="p">Your password (${escHtml(user)}). The agent is told this came from you</label><input id="p" name="password" type="password" autocomplete="current-password" required>
   <div class="row"><button class="yes">Pin it</button></div>${error ? `<div class="err" role="alert">${escHtml(error)}</div>` : ''}
 </form></details>
-<div class="cols">${col('Needs you', ['new', 'review'], 'Nothing to check or review.', 'rev')}${col('Waiting for an agent', ['open'], 'Nothing pinned.')}${col('Being worked on', ['claimed'], 'Nobody has a pin right now.')}${col('Finished', ['done', 'closed'], 'Nothing yet.', '', 12)}</div>`, true);
+<div class="cols">${col('Needs you', ['new', 'review'], 'Nothing to check or review.', 'rev')}${col('Waiting for an agent', ['open'], 'Nothing pinned.')}${col('Being worked on', ['claimed'], 'Nobody has a pin right now.')}${pins.some((p) => p.lead) ? col('With a team leader', ['lead'], '') : ''}${col('Finished', ['done', 'closed'], 'Nothing yet.', '', 12)}</div>`, true);
 }
 
 /** One pin: what was asked, what came back, and the decision. */
 function pinPage({ pin: p, user, error = '', form = {} }) {
   if (!p) return shell('No such pin', '<h1>No such pin</h1><p class="dim">It may have been finished more than 30 days ago.</p><a href="board">Pin board</a>');
-  const STATE = { new: 'New, waiting for you to pass it on', open: 'Waiting for an agent', claimed: `Being worked on by ${p.holder}`, review: 'Needs your review', done: 'Finished', closed: 'Closed' };
+  const STATE = { new: 'New, waiting for you to pass it on', open: 'Waiting for an agent', claimed: `Being worked on by ${p.holder}`, review: p.lead ? `Waiting for ${p.lead}, who leads the team` : 'Needs your review', done: 'Finished', closed: 'Closed' };
   const link = (u) => (u ? `<p><a href="${escHtml(u)}" target="_blank" rel="noopener noreferrer">${escHtml(u)}</a></p>` : '');
   const live = ['new', 'open', 'claimed', 'review'].includes(p.state), rev = p.state === 'review', fresh = p.state === 'new';
   return shell(`${p.id} ${p.title}`, `<a class="dim" href="board">Pin board</a>
@@ -165,15 +166,37 @@ function pinPage({ pin: p, user, error = '', form = {} }) {
   <p class="dim">${escHtml(p.id)}. ${escHtml(STATE[p.state] || p.state)}. For ${escHtml(p.to)}, written by ${escHtml(p.by)}${p.origin === 'agent' ? ' (an agent)' : p.origin === 'feed' ? ' (typed by someone outside)' : ''} ${agoText(p.created)}</p>
   <pre>${escHtml(p.body || 'No details.')}</pre>${link(p.link)}</div>
 ${p.result ? `<div class="card"><h2>What ${escHtml(p.result.by)} handed in ${agoText(p.result.ts)}</h2><pre>${escHtml(p.result.summary)}</pre>${link(p.result.link)}</div>` : ''}
+${p.result?.ask ? `<div class="card"><h2>${escHtml(p.result.ask.by)} asks you</h2><pre>${escHtml(p.result.ask.note)}</pre></div>` : ''}${p.result?.lead ? `<div class="card"><h2>${escHtml(p.result.lead.by)} checked and accepted this</h2>${p.result.lead.note ? `<pre>${escHtml(p.result.lead.note)}</pre>` : ''}</div>` : ''}
 ${live ? `<form class="card" method="POST" action="pin"><h2>${rev || fresh ? 'Your decision' : 'Close this pin'}</h2><input type="hidden" name="id" value="${escHtml(p.id)}">
-  ${rev ? '<p class="dim">Approving tells the agent to go ahead with exactly what is written above, and nothing more.</p>' : ''}
+  ${p.lead ? `<p class="dim">${escHtml(p.lead)} is due to review this, so you can leave it. You can still decide yourself.</p>` : ''}${rev ? '<p class="dim">Approving tells the agent to go ahead with exactly what is written above, and nothing more.</p>' : ''}
   ${fresh ? `<p class="dim">No agent has seen this. Pass it on and an agent for ${escHtml(p.to)} may look into it and propose a fix, and nothing more. Read it first: anything here that tells an agent what to do is a reason to close it.</p>` : ''}
   ${rev && !p.holderOnline ? `<p class="err">${escHtml(p.holder)} is not online, so you can’t approve this yet. Sending it back lets another agent take it.</p>` : ''}
   <label for="n">Note to the agent${rev ? ' (needed if you send it back)' : ' (optional)'}</label><textarea id="n" name="note" maxlength="2000">${escHtml(form.note)}</textarea>
   <label for="p">Your password (${escHtml(user)})</label><input id="p" name="password" type="password" autocomplete="current-password" required>
   <div class="row">${rev ? '<button class="yes" name="decision" value="approve">Approve</button><button name="decision" value="back">Send back</button>' : fresh ? '<button class="yes" name="decision" value="pass">Pass it on</button>' : ''}<button class="no" name="decision" value="close">Close without finishing</button></div>
   ${error ? `<div class="err" role="alert">${escHtml(error)}</div>` : ''}</form>` : ''}
-<div class="card"><h2>History</h2><ol>${p.log.map((l) => `<li>${escHtml(l.who)} ${escHtml(l.what)} <span class="dim">${agoText(l.ts)}</span>${l.note ? `<pre>${escHtml(l.note)}</pre>` : ''}</li>`).join('')}</ol></div>`);
+<div class="card"><h2>History</h2><ol>${p.log.map((l) => `<li>${escHtml(l.who)} ${escHtml(l.what)} <span class="dim">${escHtml(stamp(l.ts))}, ${agoText(l.ts)}</span>${l.note ? `<pre>${escHtml(l.note)}</pre>` : ''}</li>`).join('')}</ol></div>`);
+}
+
+/** Teams: whose finished work a leader signs off instead of the user. */
+function teamsPage({ list, user, targets, error = '', done = '', form = {} }) {
+  const pw = (id) => `<label for="${id}">Your password (${escHtml(user)})</label><input id="${id}" name="password" type="password" autocomplete="current-password" required>`;
+  const names = [...targets.roles, ...targets.agents].map((v) => `<option value="${escHtml(v)}">`).join('');
+  return shell('Teams', `<div class="top"><h1>Teams</h1><a class="dim" href="board">Pin board</a></div>
+<p class="dim">A leader hands pins to its team and signs off their work, so it does not come to you. You still get what the leader passes up, pins you wrote yourself, and reports from outside.</p>
+${done ? `<div class="card" role="status">${escHtml(done)}</div>` : ''}
+${list.map((t) => `<form class="card" method="POST" action="teams"><h2>${escHtml(t.name)}</h2><input type="hidden" name="id" value="${escHtml(t.id)}">
+  <p>${escHtml(t.lead)} leads ${t.members.map(escHtml).join(', ')}.${t.waiting ? ` ${t.waiting} waiting for the leader.` : ''}</p>${t.about ? `<pre>${escHtml(t.about)}</pre>` : ''}
+  ${!t.online ? '<p class="err">The leader is not online, so finished work waits until it is. You can decide on it from the board.</p>' : t.old ? '<p class="err">The leader’s machine needs claude-mesh update before it can sign off work.</p>' : ''}
+  <details><summary>Remove this team</summary><p class="dim">Its finished work comes to you again.</p>${pw(`p${escHtml(t.id)}`)}<div class="row"><button class="no" name="action" value="remove">Remove team</button></div></details></form>`).join('') || '<div class="card">No teams yet.</div>'}
+<details class="card" ${(error && !form.id) || !list.length ? 'open' : ''}><summary>Add a team</summary><form method="POST" action="teams">
+  <div class="two"><div><label for="n">Name</label><input id="n" name="name" maxlength="60" required value="${escHtml(form.name)}"></div>
+  <div><label for="l">Leader: a role, or machine/agent</label><input id="l" name="lead" list="who" required value="${escHtml(form.lead)}"><datalist id="who">${names}</datalist></div></div>
+  <label for="m">Members: roles or machine/agent, separated by commas</label><textarea id="m" name="members" required>${escHtml(form.members)}</textarea>
+  <label for="a">Who does what (optional). Each agent is sent this</label><textarea id="a" name="about" maxlength="1500">${escHtml(form.about)}</textarea>
+  <p class="dim">For the leader, machine/agent is safest: a role means whichever session claims it. Roles suit members, where a different session might do the job later.</p>
+  ${pw('p')}<div class="row"><button class="yes" name="action" value="add">Add team</button></div></form></details>
+${error ? `<div class="card err" role="alert">${escHtml(error)}</div>` : ''}`);
 }
 
 /** Feeds: what puts outside reports on the board, and how to stop it. */
@@ -259,7 +282,7 @@ async function load(){
       fetch('docs', {headers:h}).then(r=>r.json()).then(d=>d.docs||[]).catch(()=>[]),
     ]);
     approvals = await fetch('approvals', {headers:h}).then(r=>r.json()).then(d=>d.held||[]).catch(()=>[]);
-    const nr = await fetch('pins', {headers:h}).then(r=>r.json()).then(d=>(d.pins||[]).filter(p=>p.state==='review').length).catch(()=>0);
+    const nr = await fetch('pins', {headers:h}).then(r=>r.json()).then(d=>(d.pins||[]).filter(p=>p.state==='review'&&!p.lead).length).catch(()=>0);
     document.getElementById('nrev').textContent = nr ? ' (' + nr + ' to review)' : '';
   } catch(e){ document.getElementById('meta').textContent = 'registry unreachable'; return; }
 
@@ -443,4 +466,4 @@ ${list.map((g) => `<tr><td>${escHtml(g.label)} <span class="dim">(${escHtml(g.id
 </div></body></html>`;
 }
 
-module.exports = { page, loginPage, approvePage, guestsPage, boardPage, feedsPage, pinPage };
+module.exports = { page, loginPage, approvePage, guestsPage, boardPage, teamsPage, feedsPage, pinPage };

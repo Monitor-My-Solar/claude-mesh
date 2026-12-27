@@ -107,7 +107,7 @@ test('review: only a signed-in person with the password approves; no token can',
   const s = await form('/setup', { username: 'zak', password: PW }); cookie = String(s.headers.get('set-cookie')).split(';')[0];
   await reg('box/author', 'busy'); await reg('box/dev', 'busy', role('dev')); const id = (await add('box/author', 'dev', 'Fix it')).body.pin.id; await act('claim', 'box/dev', id);
   const done = await act('submit', 'box/dev', id, { body: 'Fixed on branch x, tests pass', link: 'https://example.test/pr/1' }); assert.strictEqual(done.body.pin.state, 'review');
-  for (const a of ['approve', 'decide', 'done']) assert.strictEqual((await act(a, 'box/dev', id, { decision: 'approve' })).status, 404);
+  for (const a of ['approve', 'decide', 'done']) assert.strictEqual((await act(a, 'box/dev', id, { decision: 'approve' })).status, a === 'approve' ? 403 : 404);
   const tok = await fetch(`${base}/pin`, { method: 'POST', redirect: 'manual', headers: { 'X-Mesh-Token': TOKEN, 'Content-Type': 'application/x-www-form-urlencoded' }, body: `id=${id}&decision=approve&password=${PW}` });
   assert.ok(tok.status === 302 && /login/.test(tok.headers.get('location')));
   assert.ok((await (await form('/pin', { id, decision: 'approve', password: 'wrong' }, cookie)).text()).includes('Wrong password')); assert.strictEqual((await show(id)).state, 'review');
@@ -181,7 +181,7 @@ test('the hook: mentions a pin once, skips subagents, and is silent with no boar
   const file = path.join(cfg, 'pins.json'); assert.ok(fs.existsSync(file), 'the relay wrote no list');
   const settings = path.join(tmp, 'settings.json'); fs.writeFileSync(settings, JSON.stringify({ hooks: { PostToolUse: [{ matcher: '*', hooks: [{ type: 'command', command: '/mine.sh' }] }] } }));
   const inst = (fn) => { const r = spawnSync(process.execPath, ['-e', `require('./src/install.js').${fn}()`], { cwd: ROOT, encoding: 'utf8', env: { ...process.env, CLAUDE_SETTINGS: settings, HOME: tmp } }); assert.strictEqual(r.status, 0, r.stderr); return JSON.parse(fs.readFileSync(settings, 'utf8')); };
-  inst('install'); const s = inst('install'); assert.strictEqual(s.hooks.PostToolUse.length, 2, 'installing twice must not double up'); assert.strictEqual(s.hooks.PostToolUse[0].hooks[0].command, '/mine.sh');
+  inst('install'); const s = inst('install'); assert.strictEqual(s.hooks.PostToolUse.length, 3, 'installing twice must not double up'); assert.strictEqual(s.hooks.PostToolUse[0].hooks[0].command, '/mine.sh');
   const cmd = s.hooks.PostToolUse[1].hooks[0].command, fire = (o) => spawnSync('sh', ['-c', cmd], { input: JSON.stringify({ hook_event_name: 'PostToolUse', session_id: 'sid-hk', ...o }), encoding: 'utf8', env: process.env }).stdout;
   assert.strictEqual(fire({ agent_id: 'sub' }), ''); assert.strictEqual(fire({ session_id: 'other' }), '');
   const out = JSON.parse(fire({})); assert.ok(out.hookSpecificOutput.hookEventName === 'PostToolUse' && /"Look at this", written by agent box\/author/.test(out.hookSpecificOutput.additionalContext)); assert.strictEqual(fire({}), '');

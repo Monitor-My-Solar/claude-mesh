@@ -204,7 +204,7 @@ process.stdin.on('end', async () => {
     'Pin board: work for agents that is not urgent enough to message someone about, or that nobody is',
     'online for. `claude-mesh pins` lists it; `claude-mesh pin add --to <role|machine|machine/agent> --title "..."',
     '--body "..."` adds to it. If you are offered a pin, `pin claim` it BEFORE starting, and `pin submit` the result:',
-    'your user reviews it. More: `claude-mesh help pins`.',
+    'your user, or your team leader if you have one, reviews it. More: `claude-mesh help pins`.',
     '',
     'User approval: when YOUR USER tells you to have another agent do something (a change, not',
     'just a question), send it with `--approval`. It is held until they approve it, so print the',

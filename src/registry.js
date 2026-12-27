@@ -52,7 +52,7 @@ const oneLine = (v, max) => String(v ?? '').replace(/[\u0000-\u001f\u007f-\u009f
 /** Only ever redirect after login to one of our own pages. */
 function safeNext(v) {
   const s = String(v || '');
-  return /^(approve\?id=[A-Za-z0-9-]{1,40}|board|feeds|office\/|pin\?id=P\d{1,9})$/.test(s) ? s : '';
+  return /^(approve\?id=[A-Za-z0-9-]{1,40}|board|feeds|teams|office\/|pin\?id=P\d{1,9})$/.test(s) ? s : '';
 }
 
 /** A subscription pattern: a doc name, a folder prefix ("mms/"), or "*". */
@@ -602,6 +602,22 @@ function createRegistry({ token = process.env.MESH_TOKEN || '', allowInsecure = 
       return redirect(`pin?id=${r.pin.id}`);
     }
 
+    // --- teams: who may accept whose work. Signed-in browser only, password for every change
+    if (!guest && path0 === '/teams') {
+      if (!who) return redirect('login?next=teams');
+      const view = (extra = {}) => html(200, ui.teamsPage({ list: pins.listTeams(), user: who.username, targets: { roles: [...roles.keys()].sort(), agents: [...peers.values()].filter((p) => !p.guest && p.named).map((p) => `${p.group}/${p.name}`).sort() }, ...extra }));
+      if (req.method === 'GET') return view();
+      if (req.method !== 'POST') return html(405, 'method not allowed');
+      const form = await readForm();
+      if (pwLocked(`u:${who.username}`)) return view({ error: 'Too many wrong passwords. Locked for 15 minutes.', form });
+      if (!users.authenticate(who.username, form.password)) { pwFail(`u:${who.username}`); return view({ error: 'Wrong password. Nothing was changed.', form }); }
+      if (form.action === 'remove') { const t = pins.removeTeam(String(form.id || '')); if (t) console.log(`team ${t.id} REMOVED by ${who.username}`); return view({ done: t ? `${t.name} is no longer a team. Its finished work comes to you again.` : '' }); }
+      const r = pins.addTeam(form, who.username);
+      if (r.error) return view({ error: r.error, form });
+      console.log(`team ${r.team.id} CREATED by ${who.username}`);
+      return view({ done: `${r.team.name} is set up.` });
+    }
+
     // --- feeds: signed-in browser only, password for every change ----------
     if (!guest && path0 === '/feeds') {
       if (!who) return redirect('login?next=feeds');
@@ -1037,8 +1053,9 @@ function createRegistry({ token = process.env.MESH_TOKEN || '', allowInsecure = 
           return reply(200, { ok: true, pattern, key, changed: res === true });
         }
 
-        // Agents pin, take and hand in work. Approving it is not here: that is a
-        // person's decision, made on the /pin page with a password.
+        // Agents pin, take and hand in work. Approving as the USER is not here: that is
+        // a person's decision, made on the /pin page with a password. `approve` below is a
+        // team leader accepting a member's work, and is never passed on as user approval.
         if (url.pathname.startsWith('/pins/')) {
           const name = resolveAddr(d.from), me = name ? peers.get(name) : null, act = url.pathname.slice(6);
           if (!me || me.guest) return reply(400, { error: 'run this from inside an agent session, so the board knows who you are' });
@@ -1046,6 +1063,7 @@ function createRegistry({ token = process.env.MESH_TOKEN || '', allowInsecure = 
           if (limited) return reply(429, { error: limited });
           const r = act === 'add' ? pins.create(d, { peer: me }) : act === 'claim' ? pins.claim(d.id, me) : act === 'note' ? pins.note(d.id, me, d.body)
             : act === 'release' ? pins.release(d.id, me, d.body) : act === 'submit' ? pins.submit(d.id, me, d.body, d.link) : act === 'cancel' ? pins.cancel(d.id, me)
+            : Object.hasOwn(pins.act, act) ? pins.act[act](d, me)          // a team's leader; pins.js checks that it is one
             : { status: 404, error: 'not found' };
           if (r.error) return reply(r.status, { error: r.error, online: r.online });
           return reply(200, { ok: true, pin: pins.view(r.pin), brief: r.brief, existed: r.existed });

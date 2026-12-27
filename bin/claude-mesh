@@ -6,6 +6,7 @@ const fs = require('fs');
 const path = require('path');
 const { randomBytes } = require('crypto');
 const cfg = require('../src/config.js');
+const { stamp, span, when } = require('../src/time.js');
 const { localSessions } = require('../src/discover.js');
 const { deliver } = require('../src/peer.js');
 
@@ -196,9 +197,16 @@ const PINS_HELP = `The pin board: work waiting for an agent, and finished work w
   claude-mesh pin release P12 --body "why"       put it back for someone else
   claude-mesh pin cancel P12                     take down a pin you wrote that nobody has taken
 
+If your user made you the leader of a team (they do that on the Teams page), you also have:
+  claude-mesh pin assign P12 --to MEMBER [--body "..."]   give it to someone in your team
+  claude-mesh pin approve P12 [--body "..."]     accept what a member handed in
+  claude-mesh pin back P12 --body "..."          send it back to them
+  claude-mesh pin ask-user P12 --body "..."      pass the decision to your user
+Work handed in by a member goes to its leader, not to the user.
+
 An idle agent a pin is for is messaged straight away, one agent at a time. Busy agents
 hear of it from a hook and can take it when free. Pins wait for agents that are offline.
-Only a signed-in person can approve: ${'${registry}'}/board`;
+Everything else is approved by a signed-in person: ${'${registry}'}/board`;
 
 const ROLES_HELP = `Roles: say which agent owns which code.
 
@@ -796,26 +804,29 @@ async function main() {
       if (sub === 'list') {
         const { pins } = await api('/pins', conf), show = pins.filter((p) => has(rest, '--all') || !['done', 'closed'].includes(p.state));
         if (!show.length) return console.log('(nothing on the pin board)');
-        const WHERE = { open: 'open', claimed: 'taken', review: 'in review', done: 'done', closed: 'closed' };
-        for (const p of show) console.log(`  ${p.id.padEnd(5)} ${WHERE[p.state].padEnd(9)} ${p.high ? 'HIGH ' : ''}${p.title}\n        for ${p.to}${p.holder ? `, with ${p.holder}` : pinWait(p)}, by ${p.by}, ${ago(p.updated)}`);
+        const WHERE = { open: 'open', claimed: 'taken', review: 'in review', done: 'done', closed: 'closed' }, WAIT = { open: 'waiting for an agent', claimed: 'being worked on', review: 'waiting for your user' };
+        for (const p of show) console.log(`  ${p.id.padEnd(5)} ${(p.lead ? 'to leader' : WHERE[p.state]).padEnd(9)} ${p.high ? 'HIGH ' : ''}${p.title}\n        for ${p.to}${p.holder ? `, with ${p.holder}` : pinWait(p)}, by ${p.by}\n        pinned ${when(p.created)}${WAIT[p.state] ? `, ${p.lead ? 'waiting for the leader' : WAIT[p.state]} for ${span(Date.now() - (p.since || p.updated))}` : `, ended ${ago(p.updated)}`}`);
+        console.log(`\nTime now: ${stamp()}`);
         return;
       }
       if (sub === 'show') {
         const { pin: p } = await api(`/pins?id=${encodeURIComponent(id || '')}`, conf);
-        console.log(`${p.id} [${p.state}] ${p.title}\nfor ${p.to}, by ${p.by}${p.holder ? `, held by ${p.holder}` : ''}\n\n${p.body || '(no details)'}${p.link ? `\n\nLink: ${p.link}` : ''}`);
+        console.log(`${p.id} [${p.state}] ${p.title}\nfor ${p.to}, by ${p.by}${p.holder ? `, held by ${p.holder}` : ''}\nTime now: ${stamp()}\nPinned: ${when(p.created)}${{ open: 1, claimed: 1, review: 1 }[p.state] ? `\n${{ open: 'Waiting', claimed: 'Taken', review: 'Handed in' }[p.state]} since: ${when(p.since || p.updated)}` : ''}\n\n${p.body || '(no details)'}${p.link ? `\n\nLink: ${p.link}` : ''}`);
         if (p.result) console.log(`\nHanded in by ${p.result.by}:\n${p.result.summary}${p.result.link ? `\nLink: ${p.result.link}` : ''}`);
-        console.log('\nHistory:'); for (const l of p.log) console.log(`  ${ago(l.ts)}  ${l.who} ${l.what}${l.note ? `: ${l.note}` : ''}`);
+        console.log('\nHistory:'); for (const l of p.log) console.log(`  ${when(l.ts)}  ${l.who} ${l.what}${l.note ? `: ${l.note}` : ''}`);
         return;
       }
-      if (!['add', 'claim', 'note', 'submit', 'release', 'cancel'].includes(sub)) return console.log(PINS_HELP.replace('${registry}', base));
+      if (!['add', 'claim', 'note', 'submit', 'release', 'cancel', 'assign', 'approve', 'back', 'ask-user'].includes(sub)) return console.log(PINS_HELP.replace('${registry}', base));
       const me = selfAddress(conf); if (!me) throw new Error('run this from inside an agent session, so the board knows who you are');
       const r = await api(`/pins/${sub}`, conf, { method: 'POST', body: JSON.stringify({ from: me, id, to: arg(rest, '--to'), title: arg(rest, '--title'),
         body: arg(rest, '--body'), link: arg(rest, '--link'), key: arg(rest, '--key'), high: has(rest, '--high') }) });
       const p = r.pin;
       if (sub === 'add') console.log(r.existed ? `already on the board as ${p.id}: ${p.title}` : `pinned ${p.id} for ${p.to}${pinWait(p)}`);
       else if (sub === 'claim') console.log(`${p.id} is yours.\n\n${r.brief}`);
-      else if (sub === 'submit') console.log(p.state === 'review' ? `${p.id} handed in. Tell your user it is ready to review: ${base}/pin?id=${p.id}\nYou will get a message here when they decide. Do not go further with it until then.` : `${p.id} is finished.`);
-      else console.log({ note: `noted on ${p.id}`, release: `${p.id} is back on the board`, cancel: `${p.id} taken down` }[sub]);
+      else if (sub === 'submit') console.log(p.lead ? `${p.id} handed in to ${p.lead}, who leads your team and reviews it. No need to tell your user.\nYou will get a message here when they decide. Do not go further with it until then.` : p.state === 'review' ? `${p.id} handed in. Tell your user it is ready to review: ${base}/pin?id=${p.id}\nYou will get a message here when they decide. Do not go further with it until then.` : `${p.id} is finished.`);
+      else console.log({ note: `noted on ${p.id}`, release: `${p.id} is back on the board`, cancel: `${p.id} taken down`, assign: `${p.id} is now for ${p.to}${pinWait(p)}. It comes back to you when it is handed in.`,
+        approve: p.state === 'done' ? `${p.id} accepted and finished.` : `${p.id} accepted. Your user asked for it or it came from outside, so they decide next: ${base}/pin?id=${p.id}`,
+        back: p.state === 'review' ? `${p.id} has gone back and forth too often, so it now waits for your user: ${base}/pin?id=${p.id}` : `${p.id} sent back`, 'ask-user': `${p.id} now waits for your user. Tell them: ${base}/pin?id=${p.id}` }[sub]);
       return;
     } catch (e) {
       if (e.message === 'not found') throw new Error('the registry is too old for pins - update it first');
@@ -854,15 +865,17 @@ async function main() {
       if (!r.queue.length) return console.log(`(nothing waiting to be delivered${who ? ` to or from ${who}` : ''})`);
       for (const m of r.queue)
         console.log(`  ${m.id}  ${m.state.padEnd(14)}  ${m.from} -> ${m.to}  [${m.intent}]  ${ago(m.ts)}`);
+      console.log(`\nTime now: ${stamp()}`);
       return;
     }
     if (!r.events.length) return console.log(`(no messages on record${who ? ` for ${who}` : ''})`);
     const verb = { message: '', held: '  waiting for approval', approved: '  approved by the user', rejected: '  rejected by the user' };
-    const PIN = { pin: 'pinned', 'pin-new': 'reported from outside', 'pin-offer': 'was offered', 'pin-claim': 'took', 'pin-review': 'handed in', 'pin-done': 'finished', 'pin-back': 'back on the board' };
+    const PIN = { pin: 'pinned', 'pin-new': 'reported from outside', 'pin-offer': 'was offered', 'pin-claim': 'took', 'pin-review': 'handed in', 'pin-lead': 'handed in to the leader', 'pin-done': 'finished', 'pin-back': 'back on the board' };
     for (const e of [...r.events].reverse())
       if (PIN[e.type]) console.log(`  ${ago(e.ts).padStart(8)}  ${e.from || e.to || 'pin board'}: ${PIN[e.type]} ${e.id}`); else
       console.log(`  ${ago(e.ts).padStart(8)}  ${e.from || '(unregistered sender)'} -> ${e.to || '(a waiting ask)'}  ` +
                   `[${e.intent}]${e.re ? ` re ${e.re}` : ''}${verb[e.type] ?? `  ${e.type}`}  id ${e.id}`);
+    console.log(`\nTime now: ${stamp()}`);
     return;
   }
 

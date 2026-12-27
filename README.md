@@ -244,6 +244,25 @@ password, so an agent using your browser cannot do them for you. The board needs
 registry updated; the mid-session hook and the `pin` commands need `claude-mesh update`
 on each machine, and Codex asks you once to trust the new hooks (`/hooks`).
 
+#### Teams: a leader signs off instead of you
+
+On `https://<registry>/teams` you name a leader and its members (roles or single agents).
+A tester pins a fault to the leader, the leader gives it to a member, the member hands it
+back, and the leader accepts it or returns it. None of that comes to you:
+
+```bash
+claude-mesh pin assign P12 --to mms-db --body "fix this first"
+claude-mesh pin approve P12          # or: pin back P12 --body "what must change"
+claude-mesh pin ask-user P12 --body "needs a production change, because ..."
+```
+
+- Only you can make a team, signed in and with your password. Nobody can accept their own handed-in work.
+- A leader's acceptance is never shown to an agent as your approval. It lets nobody do more than their role and settings already allow.
+- These still come to you: pins you wrote and outside reports (after the leader has checked them), anything the leader passes up, work an agent outside the team pinned straight to a member, and work sent back more than five times.
+- Each agent is messaged its place when you save the team, and so is one that joins later. Nothing needs setting up in its chat.
+- Name the leader as machine/agent to mean that one agent. A role means whichever session holds it.
+- The registry and the leader's machine need this version. Members and testers do not.
+
 ### Feeds: outside reports on the pin board
 
 `https://<registry>/feeds` (or Feeds in the office) makes a feed: new issues in a public

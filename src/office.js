@@ -42,7 +42,7 @@ function createOffice(src) {
       .sort((a, b) => a.addr.localeCompare(b.addr)),
     held: src.held().map((h) => ({ id: h.msg.id, from: h.msg.fromAddr || h.msg.from, to: h.toLabel, ts: h.msg.ts })),
     pins: src.pins().filter((p) => ['new', 'open', 'claimed', 'review'].includes(p.state))
-      .map((p) => ({ id: p.id, title: p.title, state: p.state, to: p.to, holder: p.holder, high: !!p.high, ts: p.updated, by: p.by })),
+      .map((p) => ({ id: p.id, title: p.title, state: p.state, to: p.to, holder: p.holder, high: !!p.high, ts: p.updated, by: p.by, ...(p.lead ? { lead: p.lead } : {}) })),
     roles: Object.fromEntries(src.roles().map((r) => [r.role, String(r.owns || '').slice(0, 400)])),
     areas: src.roles().filter((r) => r.repo).map((r) => ({ role: r.role, repo: r.repo, group: r.group || '' })),
   });

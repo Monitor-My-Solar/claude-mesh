@@ -265,7 +265,7 @@
       for (const d of p.desks) { const q = folk.get(d.addr)?.p; if (!q) continue; if (q.repo) A.sign(c, d.dx + 25 * k, d.dy - 80 * k, A.wrap(c, areaName(q.role, q.repo), 74 * k, 14 * k, 1)[0], 14 * k, '#ffe39a'); label(tagOf(q), d, q.status === 'idle' ? quiet : col); }
       for (const d of p.open) { label(d.name, d, col); A.text(c, 'nobody yet', d.x, d.y + 33 * k, 14 * k, quiet, { halo, haloW: 5 * k, weight: 400 }); }
     }
-    const on = (states) => (town.pins || []).filter((p) => states.includes(p.state)), wait = on(['open']), rev = on(['new', 'review']);
+    const on = (states) => (town.pins || []).filter((p) => states.includes(p.state)), wait = on(['open']), rev = on(['new', 'review']).filter((p) => !p.lead);
     for (const [b, list] of [[PINS, wait], [REVIEW, rev]]) list.slice(0, 10).forEach((p, i) => A.note(c, b.x - 48 + (i % 5) * 24, b.y - 76 + Math.floor(i / 5) * 25, 1, p.high ? '#ff9d86' : ['#ffe39a', '#fffdf4', '#bfe0f0'][i % 3]));
     A.sign(c, PINS.x, PINS.y - 116, wait.length ? `Pin board: ${wait.length}` : 'Pin board', 17); A.sign(c, REVIEW.x, REVIEW.y - 116, rev.length ? `Needs you: ${rev.length}` : 'Review', 17, rev.length ? '#ffb38f' : undefined);
     A.sign(c, DORM.x + 82, DORM.y + 26, 'Bunk room', 20); A.sign(c, YOU.x, YOU.y - 72, 'Your desk', 20); if (town.held.length) A.sign(c, YOU.x, YOU.y - 22, `${town.held.length} to approve`, 18, '#ffb38f');
@@ -364,14 +364,14 @@
     const n = (s) => town.peers.filter((p) => p.status === s).length, busy = n('busy'), sh = n('shell');
     if (town.ready) $('counts').textContent = `${town.peers.length} agents, ${busy} working, ${sh ? `${sh} at a shell, ` : ''}${n('idle')} asleep`;
     const waiting = town.peers.filter((p) => p.status === 'waiting');
-    const review = (town.pins || []).filter((p) => p.state === 'review'), reports = (town.pins || []).filter((p) => p.state === 'new');
+    const review = (town.pins || []).filter((p) => p.state === 'review' && !p.lead), reports = (town.pins || []).filter((p) => p.state === 'new');
     $('needs').hidden = !waiting.length && !town.held.length && !review.length && !reports.length;
     fill($('needslist'), [...reports.map((p) => row(`New report: ${p.title}`, `${p.id} from ${p.by.replace(/^feed: /, '')}, ${ago(p.ts)}`, () => openPin(p.id))), ...review.map((p) => row(`Review: ${p.title}`, `${p.id} from ${short(p.holder)}, handed in ${ago(p.ts)}`, () => openPin(p.id))), ...waiting.map((p) => row(`${p.name} is waiting for you`, `On ${p.group}`, () => find(p.addr))),
       ...[...town.held].sort((a, b) => b.ts - a.ts).map((h) => row(`Approve: ${short(h.from)} to ${short(h.to)}`, `Asked ${ago(h.ts)}`, () => openHeld(h)))]);
     const f = $('feednote'); f.hidden = town.feed !== false || demo;
     f.textContent = '';
     const say = { message: (e) => `${short(e.from)} wrote to ${e.to ? short(e.to) : 'whoever asked'}`, held: (e) => `${short(e.from)} asked to message ${short(e.to)}`, approved: (e) => `You approved ${short(e.from)} to ${short(e.to)}`, rejected: (e) => `You rejected ${short(e.from)} to ${short(e.to)}`, doc: (e) => `${short(e.from)} edited ${e.doc}`,
-      pin: (e) => `${e.from ? short(e.from) : 'You'} pinned something`, 'pin-new': () => 'A new report came in', 'pin-claim': (e) => `${short(e.from)} took a pin`, 'pin-review': (e) => `${short(e.from)} handed in work to review` };
+      pin: (e) => `${e.from ? short(e.from) : 'You'} pinned something`, 'pin-new': () => 'A new report came in', 'pin-claim': (e) => `${short(e.from)} took a pin`, 'pin-review': (e) => `${short(e.from)} handed in work to review`, 'pin-lead': (e) => `${short(e.from)} handed in work to its leader` };
     const items = events.slice(-30).reverse().filter((e) => say[e.type]).map((e) => row(say[e.type](e), (e.demo ? 'Practice, ' : e.reply ? 'Reply, ' : '') + ago(e.ts), () => (e.type === 'doc' && !e.demo ? window.Library.open(e.doc) : find(e.from))));
     fill($('feed'), items.length ? items : [el('li', 'Nothing yet.')]); residents(); if (selected) card();
   }
@@ -387,7 +387,7 @@
     const add = (k, v) => { if (v) dl.append(el('dt', k), el('dd', v)); };
     add('Doing', r.leaving ? 'Leaving' : doing(p)); add('Machine', p.group); add('Agent', p.kind === 'codex' ? 'Codex' : p.kind === 'claude' ? 'Claude' : p.kind); add('Project', project(p)); add('Role', p.role && p.repo ? `${p.role} (one area of ${p.repo})` : p.role); add('Looks after', p.role && town.roles[p.role]); add('Folder', p.cwd);
     const e = [...events].reverse().find((x) => x.type === 'message' && x.from === p.addr), g = [...events].reverse().find((x) => x.type === 'message' && x.to === p.addr);
-    const tag = (x) => (x.demo ? ' (practice)' : ''); if (e) add('Last wrote to', `${short(e.to) || 'someone'}, ${ago(e.ts)}${tag(e)}`); if (g) add('Last heard from', `${short(g.from)}, ${ago(g.ts)}${tag(g)}`); const has = (town.pins || []).filter((x) => x.holder === p.addr).map((x) => `${x.id}${x.state === 'review' ? ' (waiting for your review)' : ''}`); if (has.length) add('Holds pin', has.join(', '));
+    const tag = (x) => (x.demo ? ' (practice)' : ''); if (e) add('Last wrote to', `${short(e.to) || 'someone'}, ${ago(e.ts)}${tag(e)}`); if (g) add('Last heard from', `${short(g.from)}, ${ago(g.ts)}${tag(g)}`); const has = (town.pins || []).filter((x) => x.holder === p.addr).map((x) => `${x.id}${x.state !== 'review' ? '' : x.lead ? ` (${short(x.lead)} is reviewing it)` : ' (waiting for your review)'}`); if (has.length) add('Holds pin', has.join(', '));
     if (p.quiet) add('Note', 'Its machine has stopped checking in.');
     const x = el('button', 'Close'); x.type = 'button'; x.onclick = () => select(null); box.replaceChildren(el('h2', p.name), dl, x);
   }

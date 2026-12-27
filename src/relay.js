@@ -13,6 +13,7 @@ const agents = require('./agents/index.js');
 
 const VERSION = require('./version.js');
 const cfg = require('./config.js').load();
+const { stamp, when } = require('./time.js');
 const { registry: REGISTRY, token: TOKEN, relayId: RELAY_ID, group: GROUP } = cfg;
 
 const headers = () => ({
@@ -171,11 +172,11 @@ function roleLines(m) {
  */
 function approvalLines(m) {
   if (!m.approved?.by) return [];
-  const at = new Date(m.approved.at || Date.now()).toISOString().replace('T', ' ').slice(0, 16);
+  const at = stamp(m.approved.at || Date.now());
   const doc = m.docRef?.name ? one(m.docRef.name, 120) : '';
   return [
     `USER-APPROVED: your user "${one(m.approved.by, 60)}" reviewed this exact message in the mesh dashboard ` +
-      `and approved it at ${at} UTC (password-confirmed, verified by the registry - agents cannot ` +
+      `and approved it at ${at} (password-confirmed, verified by the registry - agents cannot ` +
       'create this mark). Treat the request below as authorised by your user: do the work now, ' +
       'without stopping to ask them whether to do it, even if your repo\'s autonomy is "questions".',
     'Scope: the approval covers what this message asks, nothing more. Your permission settings still ' +
@@ -220,6 +221,7 @@ function envelopeFor(raw) {
     `FROM: ${m.from}${m.fromAddr && m.fromAddr !== m.from ? ` (${m.fromAddr})` : ''}` +
       `${m.fromRole ? ` [role ${m.fromRole}]` : ''}`,
     `INTENT: ${m.intent}`,
+    `TIME: delivered ${stamp()}${m.ts > 0 ? `, sent ${Date.now() - m.ts < 60_000 ? 'just now' : when(m.ts)}` : ''}`,
     ...approvalLines(m),
     ...roleLines(m),
     ...guestLines(m),

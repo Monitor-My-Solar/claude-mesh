@@ -25,10 +25,15 @@ const pinEntry = () => ({
     // Both files must exist: after a downgrade the script is gone but a list may be left.
     command: ((list, script) => `if [ -s "${list}" ] && [ -f "${script}" ]; then node "${script}"; fi`)(path.join(require('./config.js').DIR, 'pins.json'), path.join(HOOK_DIR, 'pin-check.js')) }],
 });
+// The time of day. No node and no network: a shell script, silent for ten minutes at a stretch during work.
+const timeEntry = (event) => ({
+  hooks: [{ type: 'command', timeout: 5,
+    command: ((script, notes) => `if [ -f "${script}" ]; then sh "${script}" "${notes}" ${event}; fi`)(path.join(HOOK_DIR, 'time.sh'), path.join(require('./config.js').DIR, 'time')) }],
+});
 /** Every hook the mesh installs, for Claude Code and Codex alike. */
 const HOOKS = [
   ['SessionStart', () => entry('session-start.js')], ['SessionEnd', () => entry('session-end.js')],
-  ['PostToolUse', pinEntry], ['UserPromptSubmit', pinEntry],
+  ['PostToolUse', () => [pinEntry(), timeEntry('PostToolUse')]], ['UserPromptSubmit', () => [pinEntry(), timeEntry('UserPromptSubmit')]],
 ];
 
 // A mesh hook from an older install method (an npm git checkout under
@@ -79,7 +84,7 @@ function install({ dryRun = false, acceptInbound = false } = {}) {
   settings.hooks ||= {};
   for (const [event, make] of HOOKS) {
     const existing = (settings.hooks[event] || []).filter((e) => !isMesh(e));
-    settings.hooks[event] = [...existing, make()];
+    settings.hooks[event] = [...existing, ...[make()].flat()];
   }
 
   if (!dryRun) {
@@ -163,7 +168,7 @@ function installCodexHooks({ dryRun = false } = {}) {
 
   for (const [event, make] of HOOKS) {
     const kept = (cfg.hooks[event] || []).filter((e) => !isMesh(e));
-    cfg.hooks[event] = [...kept, make()];
+    cfg.hooks[event] = [...kept, ...[make()].flat()];
   }
 
   if (!dryRun) {
