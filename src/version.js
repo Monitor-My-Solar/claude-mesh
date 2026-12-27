@@ -37,7 +37,16 @@ function gitSha() {
 const version = pkgVersion();
 const sha = gitSha();
 
+/** Is version string `v` ("0.14.0+abc") at least [major, minor, patch]? Unknown is no. */
+function atLeast(v, since) {
+  const n = String(v || '').split('+')[0].split('.').map(Number);
+  if (n.length < 3 || n.some(Number.isNaN)) return false;
+  for (let i = 0; i < 3; i++) if (n[i] !== since[i]) return n[i] > since[i];
+  return true;
+}
+
 module.exports = {
+  atLeast,
   version,
   sha,
   full: sha ? `${version}+${sha}` : version,

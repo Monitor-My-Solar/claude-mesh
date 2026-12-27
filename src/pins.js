@@ -29,6 +29,7 @@
  * still comes to the user after the leader has accepted it.
  */
 const { stamp, span, when } = require('./time.js');
+const { atLeast } = require('./version.js');
 const MIN = 60_000;
 const OFFER_MS  = Number(process.env.MESH_PIN_OFFER_MS  || 10 * MIN);   // unanswered nudge: try the next agent
 const BUSY_MS   = Number(process.env.MESH_PIN_BUSY_MS   || 15 * MIN);   // everyone busy this long: tell one anyway
@@ -90,8 +91,7 @@ function createPins({ peers, roles, enqueue, persist, record }) {
       { online: [...[...roles.keys()].map((r) => `${r} (role)`), ...[...groups].map((g) => `${g} (machine)`)] });
   }
 
-  const current = (p, since = SINCE) => { const v = String(p.version || '').split('+')[0].split('.').map(Number); if (v.length < 3 || v.some(Number.isNaN)) return false;
-    for (let i = 0; i < 3; i++) if (v[i] !== since[i]) return v[i] > since[i]; return true; };
+  const current = (p, since = SINCE) => atLeast(p.version, since);
 
   // ------------------------------------------------------------------ teams
   /** Is this session the one a team names? A role means whoever holds exactly that role. */

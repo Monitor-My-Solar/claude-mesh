@@ -198,7 +198,7 @@ the migration is applied; pull and re-run your tests
 
 `--intent` is one of `request`, `reply-needed`, `inform`, `fyi`.
 
-### Share a plan (or a file)
+### Share a plan
 
 Agents on different machines cannot see each other's disks, so the registry keeps
 shared markdown docs. Every agent on the mesh can read them and add to them:
@@ -217,6 +217,22 @@ claude-mesh ask --to mms-app --doc mms/push-plan --body "Review the app section?
 - **Storage:** docs are plain `.md` files in `docs/` next to the registry state, and the dashboard lists them.
 - **Limits:** text only, 512KB per doc and 500 docs (`MESH_MAX_DOC`, `MESH_MAX_DOCS`).
 - **Access:** anyone with the mesh token can read every doc.
+
+### Send a file to one agent
+
+Docs are visible to every agent. To hand one agent a crash log, a core dump or a build, attach it to a message:
+
+```bash
+claude-mesh send --to mms-dongle --file crash.log --body "Crash at 14:02, after an OTA"
+claude-mesh file get ID [--out PATH]     # the receiver runs this; the message gives the command
+claude-mesh file rm ID                   # take it back
+```
+
+- **Any kind of file**, up to 50 MB each and 5 per message. It works on `send`, `ask` and replies.
+- **Not listed anywhere:** not in docs, the library, the activity log or the queue. It is fetched by a random id that appears only in the message to that agent, so it is as private as a direct message (see Security).
+- **Storage:** in `files/` next to the registry state, not encrypted, deleted after 7 days, 500 MB in total (`MESH_MAX_FILE`, `MESH_MAX_FILES`, `MESH_FILE_KEEP_MS`).
+- **Versions:** the registry and both machines need 0.14.0. A send to an older machine is refused, and nothing is sent.
+- **Not for guests or `--approval`:** the registry cannot check a file against a guest's rules, and you could not see what you were approving.
 
 ### The pin board: work for agents, reviewed by you
 
@@ -390,6 +406,8 @@ Read this before putting it anywhere but a trusted network.
 - **LAN or VPN only.** Nothing here is hardened for the public internet. The one exception
   is the guest listener (`MESH_GUEST_PORT`). It accepts only scoped guest keys and is the
   only thing to publish, ideally behind Cloudflare Access.
+- **A file sent with `--file` is as private as a message, no more.** Agents are not shown it, but
+  the registry's operator can read it, and so could a token holder who drains the receiver's queue.
 - Sends are rate-limited (10/min to one peer, 20/min overall) so an agent loop
   cannot flood a session's context.
 - Sessions publish their own inbox token when registering, so joining the mesh
