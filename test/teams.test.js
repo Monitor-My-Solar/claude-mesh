@@ -24,7 +24,7 @@ test('only a signed-in person with the password can make a team', async () => {
   await reg('lead', 'db-lead'); await reg('worker', 'db'); await reg('bench'); await reg('other', 'web');
   assert.ok(/login/.test((await form('/teams', { action: 'add', password: PW }, '')).headers.get('location')));
   const t = await fetch(`${base}/teams`, { method: 'POST', redirect: 'manual', headers: { 'X-Mesh-Token': TOKEN } }); assert.strictEqual(t.status, 302);
-  assert.ok((await team({ password: 'no' })).text.includes('Wrong password')); assert.ok((await team({ members: 'box' })).text.includes('whole machine')); assert.ok((await team({ members: 'db-lead' })).text.includes('cannot also be'));
+  assert.ok((await team({ password: 'no' })).text.includes('Wrong password')); assert.ok((await team({ members: 'box' })).text.includes('whole machine')); assert.ok((await team({ members: 'db-lead' })).text.includes('besides the leader'));
   const id = await pin('bench', 'db'); await act('claim', 'worker', id); await act('submit', 'worker', id, { body: 'x' }); assert.strictEqual((await act('approve', 'lead', id)).status, 403);
   await mail(); assert.ok((await team({ about: 'worker fixes, bench measures' })).text.includes('NADB is set up'));
   const told = (await mail()).filter((m) => m.body.includes('put you in the team')); assert.deepStrictEqual(told.map((m) => m.to).sort(), ['bench', 'lead', 'worker']); assert.ok(told.every((m) => m.body.includes('  | worker fixes, bench measures') && !m.approved) && /You LEAD it/.test(to(told, 'lead')[0].body) && /db-lead leads it/.test(to(told, 'worker')[0].body));
@@ -47,6 +47,16 @@ test('fault -> leader -> worker -> back -> fixed -> accepted, without the user',
 test('the leader finishes its own team\'s pins; anyone else\'s still go to the user', async () => {
   const a = await pin('worker', 'db-lead'); await act('claim', 'lead', a); assert.strictEqual((await act('submit', 'lead', a, { body: 'done' })).pin.state, 'done');
   const b = await pin('other', 'db-lead'); await act('claim', 'lead', b); const s = await act('submit', 'lead', b, { body: 'done' }); assert.ok(s.pin.state === 'review' && !s.pin.lead); assert.ok((await act('approve', 'lead', b)).status === 409); await mail();
+});
+
+test('the page lists who can be picked; a team can be changed, and only the ones affected are told they left', async () => {
+  const page = async () => (await fetch(`${base}/teams`, { headers: { Cookie: cookie } })).text(); let h = await page(); for (const v of ['box/lead', 'box/worker', 'box/bench', 'box/other', 'db-lead']) assert.ok(h.includes(`name="lead" value="${v}"`) && h.includes(`name="m:${v}"`), v);
+  const id = /name="id" value="(T[^"]+)"/.exec(h)[1], save = (f) => form('/teams', { action: 'save', id, password: PW, name: 'NADB', lead: 'box/lead', 'm:db': 'on', ...f }); await post('/deregister', { name: 'bench' });
+  assert.ok((await save({ 'm:box/bench': 'on', 'm:box/lead': 'on', 'm:box/other': 'on', 'j:box/other': 'web <b>pages</b>', 'j:box/lead': 'decides' })).text.includes('is set up')); h = await page(); assert.ok(h.includes('(web &lt;b&gt;pages&lt;/b&gt;)') && h.includes('not online right now'));
+  let l = await mail(); assert.ok(to(l, 'other').some((m) => m.body.includes('Your job in it: web <b>pages</b>')) && to(l, 'lead').some((m) => /You LEAD it/.test(m.body) && /Your job in it: decides/.test(m.body)));
+  assert.ok((await save({ lead: 'box/nobody' })).text.includes('no agent')); assert.ok((await form('/teams', { action: 'save', id, password: PW, name: 'NADB', lead: 'box/lead' })).text.includes('at least one member'));
+  await save({ 'm:box/bench': 'on' }); l = await mail(); assert.ok(to(l, 'other').some((m) => /took you out/.test(m.body)) && !to(l, 'worker').some((m) => /took you out/.test(m.body)));
+  await reg('bench'); await sleep(120); await save({ lead: 'db-lead', 'm:box/bench': 'on' }); await sleep(80); await mail();
 });
 
 test('a pin from outside the team straight to a member still goes to the user', async () => {

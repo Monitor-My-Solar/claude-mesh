@@ -202,12 +202,13 @@ function createPins({ peers, roles, enqueue, persist, record }) {
   }
   /** Tell every session in a team its place, once: when the team is made, and later when one starts or takes the role. */
   function placeAll() {
-    let any = false;
+    let any = false; const who = (m) => label(m) + (m.job ? ` (${m.job})` : '');
     for (const t of teams.values()) for (const p of peers.values()) {
       const lead = fits(t.lead, p), key = p.sessionId || addr(p);
       if (!inTeam(t, p) || !current(p, lead ? LEAD_SINCE : SINCE) || (t.told ||= []).includes(key)) continue;
       t.told.push(key); if (t.told.length > 200) t.told.shift(); any = true;
-      tell(p, null, [`Your user ${t.by} put you in the team "${t.name}".`, lead ? `You LEAD it. Members: ${t.members.map(label).join(', ')}.` : `${label(t.lead)} leads it. Members: ${t.members.map(label).join(', ')}.`, '',
+      tell(p, null, [`Your user ${t.by} put you in the team "${t.name}".`, lead ? 'You LEAD it.' : `${label(t.lead)} leads it.`, `Members: ${t.members.map(who).join(', ')}.`,
+        ...((job) => (job ? [`Your job in it: ${job}`] : []))((lead ? t.lead : t.members.find((m) => fits(m, p)))?.job), '',
         ...(t.about ? ['What your user wrote about it:', quote(t.about), ''] : []),
         ...(lead ? ['Pins from your team come to you. Do them yourself, or give them to a member; what they hand in comes back to you to accept or send back.',
           'Your user does not want to be asked about each one. Do pass up anything that needs them: production, money, deleting data, or anything your role or settings keep for them.',
@@ -351,25 +352,35 @@ function createPins({ peers, roles, enqueue, persist, record }) {
   const act = { assign: (d, p) => assign(d.id, p, d.to, d.body), approve: (d, p) => accept(d.id, p, d.body), back: (d, p) => sendBack(d.id, p, d.body), 'ask-user': (d, p) => askUser(d.id, p, d.body) };
 
   /** Teams are made and removed by a signed-in person only. The caller has checked the password. */
-  function addTeam(d, user) {
-    const name = line(d.name, 60), names = [...new Set(String(d.members || '').split(/[\s,]+/).filter(Boolean))];
+  /** Make a team, or change the one named by d.id. d.members: names; d.jobs: name -> what it does here. */
+  function saveTeam(d, user) {
+    const was = d.id ? teams.get(String(d.id)) : null; if (d.id && !was) return fail(404, 'that team no longer exists');
+    const others = [...teams.values()].filter((t) => t !== was), name = line(d.name, 60), low = (v) => String(v || '').trim().toLowerCase();
+    const names = [...new Set((Array.isArray(d.members) ? d.members : String(d.members || '').split(/[\s,]+/)).map(low).filter((n) => n && n !== low(d.lead)))];
     if (!name) return fail(400, 'give the team a name');
-    if ([...teams.values()].some((t) => t.name.toLowerCase() === name.toLowerCase())) return fail(409, 'another team already has that name');
-    if (teams.size >= MAX_TEAMS) return fail(507, 'too many teams');
-    const one = (raw) => { const a = address(raw); return a.error ? a : a.kind === 'group' ? fail(400, `'${a.name}' is a whole machine. Name a role or one agent`) : a; };
+    if (others.some((t) => low(t.name) === low(name))) return fail(409, 'another team already has that name');
+    if (!was && teams.size >= MAX_TEAMS) return fail(507, 'too many teams');
+    if (!low(d.lead)) return fail(400, 'choose who leads the team');
+    if (!names.length) return fail(400, 'choose at least one member besides the leader'); if (names.length > MAX_MEMBERS) return fail(400, `at most ${MAX_MEMBERS} members`);
+    // Someone already in the team stays in it while offline, when its address cannot be looked up.
+    const kept = new Map((was ? [was.lead, ...was.members] : []).map((m) => [low(label(m)), m]));
+    const one = (raw) => { const a = kept.get(low(raw)) || address(raw); if (a.error) return a; if (a.kind === 'group') return fail(400, `'${a.name}' is a whole machine. Choose a role or one agent`);
+      const job = line(d.jobs?.[low(raw)], 200); return { kind: a.kind, name: a.name, ...(a.group ? { group: a.group } : {}), ...(a.sid ? { sid: a.sid } : {}), ...(job ? { job } : {}) }; };
     const lead = one(d.lead); if (lead.error) return fail(lead.status, `Leader: ${lead.error}`);
-    if (!names.length) return fail(400, 'a team needs at least one member'); if (names.length > MAX_MEMBERS) return fail(400, `at most ${MAX_MEMBERS} members`);
-    const members = []; for (const n of names) { const m = one(n); if (m.error) return fail(m.status, `Members: ${m.error}`); if (label(m) === label(lead)) return fail(400, 'the leader cannot also be a member'); members.push(m); }
-    const taken = [...teams.values()].flatMap((t) => t.members.map((m) => ({ t, n: label(m) }))).find((x) => members.some((m) => label(m) === x.n));
+    const members = []; for (const n of names) { const m = one(n); if (m.error) return fail(m.status, `Members: ${m.error}`); if (label(m) !== label(lead) && !members.some((x) => label(x) === label(m))) members.push(m); }
+    if (!members.length) return fail(400, 'choose at least one member besides the leader');
+    const taken = others.flatMap((t) => t.members.map((m) => ({ t, n: label(m) }))).find((x) => members.some((m) => label(m) === x.n));
     if (taken) return fail(409, `${taken.n} is already in the team ${taken.t.name}`);
-    const t = { id: `T${Date.now().toString(36)}${teams.size}`, name, about: text(d.about, 1500), lead, members, told: [], by: user, created: Date.now() }; teams.set(t.id, t);
+    const t = { ...(was || { id: `T${Date.now().toString(36)}${teams.size}`, created: Date.now() }), name, about: text(d.about, 1500), lead, members, told: [], by: user };
+    if (was) for (const p of peers.values()) if (inTeam(was, p) && !inTeam(t, p) && (was.told || []).includes(p.sessionId || addr(p))) tell(p, null, `Your user took you out of the team "${was.name}". Work you hand in goes to your user for review.`);
+    teams.set(t.id, t);
     // Work already on the board counts too, as long as the team wrote it. What waits for the user stays with the user.
-    for (const pin of pins.values()) if (pin.origin === 'agent' && LIVE.has(pin.state)) { if (pin.state === 'review') pin.toUser = true; else { const p = find(pin.by); if (p && inTeam(t, p)) (pin.byTeams ||= []).push(t.id); } }
+    for (const pin of pins.values()) if (pin.origin === 'agent' && LIVE.has(pin.state)) { if (pin.state === 'review') { if (!withLead(pin)) pin.toUser = true; } else { const p = find(pin.by); if (p && inTeam(t, p) && !(pin.byTeams ||= []).includes(t.id)) pin.byTeams.push(t.id); } }
     persist(); tick(); return { team: t };
   }
   function removeTeam(id) { const t = teams.get(id); if (t) { teams.delete(id); persist();
     for (const p of peers.values()) if (inTeam(t, p) && (t.told || []).includes(p.sessionId || addr(p))) tell(p, null, `Your user removed the team "${t.name}". Finished work goes to your user for review again.`); } return t; }    // what waited for its leader now waits for the user
-  const listTeams = () => [...teams.values()].map((t) => { const on = leaders(t); return { id: t.id, name: t.name, about: t.about || '', lead: label(t.lead), members: t.members.map(label), by: t.by, created: t.created,
+  const listTeams = () => [...teams.values()].map((t) => { const on = leaders(t); return { id: t.id, name: t.name, about: t.about || '', lead: label(t.lead), members: t.members.map(label), jobs: Object.fromEntries([t.lead, ...t.members].filter((m) => m.job).map((m) => [label(m), m.job])), by: t.by, created: t.created,
     online: on.length, old: on.length > 0 && !on.some((p) => current(p, LEAD_SINCE)), waiting: [...pins.values()].filter((p) => withLead(p) === t).length }; });
 
   function cancel(id, peer) {
@@ -450,6 +461,6 @@ function createPins({ peers, roles, enqueue, persist, record }) {
     const to = address(raw), v = line(raw, 60).toLowerCase();
     return to.error && /^[a-z][a-z0-9-]{1,40}$/.test(v) ? { kind: 'role', name: v } : to;
   }
-  return { act, addTeam, removeTeam, listTeams, target, waiting, create, claim, note, release, submit, cancel, decide, get, list, view, forRelay, tick, toJSON, restore };
+  return { act, saveTeam, removeTeam, listTeams, target, waiting, create, claim, note, release, submit, cancel, decide, get, list, view, forRelay, tick, toJSON, restore };
 }
 module.exports = { createPins };

@@ -179,24 +179,47 @@ ${live ? `<form class="card" method="POST" action="pin"><h2>${rev || fresh ? 'Yo
 }
 
 /** Teams: whose finished work a leader signs off instead of the user. */
-function teamsPage({ list, user, targets, error = '', done = '', form = {} }) {
-  const pw = (id) => `<label for="${id}">Your password (${escHtml(user)})</label><input id="${id}" name="password" type="password" autocomplete="current-password" required>`;
-  const names = [...targets.roles, ...targets.agents].map((v) => `<option value="${escHtml(v)}">`).join('');
-  return shell('Teams', `<div class="top"><h1>Teams</h1><a class="dim" href="board">Pin board</a></div>
+function teamsPage({ list, user, agents, roles, error = '', done = '', form = {} }) {
+  const e = escHtml, pw = (id) => `<input type="text" name="username" value="${e(user)}" autocomplete="username" hidden><label for="${id}">Your password (${e(user)})</label><input id="${id}" name="password" type="password" autocomplete="current-password" required>`;
+  const STATUS = { busy: 'working', shell: 'working', idle: 'idle', waiting: 'waiting for you' };
+  // One form for a new team and for changing one: everybody on the mesh, with who is picked.
+  const picker = (t, n) => {
+    const f = error && String(form.id || '') === (t?.id || '') && form.action !== 'remove' ? form : t || {}, lead = String(f.lead || '').toLowerCase(), mem = new Set((f.members || []).map((v) => v.toLowerCase())), jobs = Object.fromEntries(Object.entries(f.jobs || {}).map(([k, v]) => [k.toLowerCase(), v]));
+    const other = (v) => list.find((x) => x.id !== t?.id && x.members.includes(v))?.name;
+    const row = (v, title, sub) => { const k = v.toLowerCase(), busy = other(v), id = `${n}-${e(v)}`; return `<div class="ag" data-t="${e(`${v} ${sub}`.toLowerCase())}"><span class="who">${e(title)}<br><span class="dim">${e(sub)}${busy ? `, already in ${e(busy)}` : ''}</span></span>
+      <label class="tick"><input type="radio" name="lead" value="${e(v)}" ${lead === k ? 'checked' : ''} required> Leader<span class="sr"> ${e(title)}</span></label>
+      <label class="tick"><input type="checkbox" name="m:${e(v)}" ${mem.has(k) ? 'checked' : ''} ${busy ? 'disabled' : ''}> Member<span class="sr"> ${e(title)}</span></label>
+      <span class="job"><label for="${id}">What ${e(title)} does in this team (optional)</label><input id="${id}" name="j:${e(v)}" maxlength="200" autocomplete="off" value="${e(jobs[k])}"></span></div>`; };
+    const groups = [...new Set(agents.map((a) => a.group))].sort(), known = new Set([...agents.map((a) => a.addr), ...roles.map((r) => r.role)].map((v) => v.toLowerCase()));
+    const away = [...new Set([f.lead, ...(f.members || [])].filter((v) => v && !known.has(String(v).toLowerCase())))];
+    const holders = (r) => agents.filter((a) => a.role === r).map((a) => a.name), roleOn = roles.some((r) => lead === r.role || mem.has(r.role));
+    return `<form method="POST" action="teams">${t ? `<input type="hidden" name="id" value="${e(t.id)}">` : ''}
+  <div class="two"><div><label for="n${n}">Team name</label><input id="n${n}" name="name" maxlength="60" required autocomplete="off" value="${e(f.name)}"></div>
+  <div><label for="s${n}">Find an agent</label><input id="s${n}" type="search" class="find" autocomplete="off" placeholder="Name, machine or role"></div></div>
+  <p class="dim">Pick one leader and tick the members.</p>
+  <div class="ags">${away.length ? `<h3>Not online</h3>${away.map((v) => row(v, v, 'not online right now')).join('')}` : ''}
+  ${groups.map((g) => `<h3>${e(g)}</h3>${agents.filter((a) => a.group === g).sort((a, b) => !!b.role - !!a.role || b.named - a.named || a.name.localeCompare(b.name)).map((a) => row(a.addr, a.name, [a.role || 'no role', a.kind === 'codex' ? 'Codex' : '', STATUS[a.status] || '', a.named ? '' : 'unnamed, so its name can change'].filter(Boolean).join(', '))).join('')}`).join('')}
+  <details ${roleOn ? 'open' : ''}><summary>Or pick a role, meaning whichever agent holds it</summary>${roles.slice().sort((a, b) => a.role.localeCompare(b.role)).map((r) => row(r.role, r.role, holders(r.role).length ? `now: ${holders(r.role).slice(0, 4).join(', ')}${holders(r.role).length > 4 ? ` and ${holders(r.role).length - 4} more` : ''}` : 'nobody holds it right now')).join('')}</details></div>
+  <label for="a${n}">What the team is for (optional). Every agent in it is sent this</label><textarea id="a${n}" name="about" maxlength="1500">${e(f.about)}</textarea>
+  ${pw(`p${n}`)}${error && f === form ? `<div class="err" role="alert">${e(error)}</div>` : ''}<div class="row"><button class="yes" name="action" value="save">${t ? 'Save changes' : 'Add team'}</button></div></form>`;
+  };
+  const mine = (t) => error && form.id === t.id, say = (t, v) => `${e(v)}${t.jobs[v] ? ` <span class="dim">(${e(t.jobs[v])})</span>` : ''}`;
+  return shell('Teams', `<style>.ags{border:1px solid var(--line);border-radius:6px;max-height:440px;overflow:auto;padding:0 12px 10px} .ags h3{font-size:12px;color:var(--acc);margin:14px 0 2px} .ags summary{margin-top:14px}
+  .ag{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:4px 6px;align-items:center;padding:7px 0;border-bottom:1px solid var(--line)} .ag[hidden]{display:none} .ag label.tick{margin:0 0 0 8px;min-height:32px;cursor:pointer}
+  .ag .job{display:none;grid-column:1/-1} .ag:has(input:checked) .job{display:block} .ag:has(input:checked) .who{color:var(--ok)} .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}</style>
+<div class="top"><h1>Teams</h1><a class="dim" href="board">Pin board</a></div>
 <p class="dim">A leader hands pins to its team and signs off their work, so it does not come to you. You still get what the leader passes up, pins you wrote yourself, and reports from outside.</p>
-${done ? `<div class="card" role="status">${escHtml(done)}</div>` : ''}
-${list.map((t) => `<form class="card" method="POST" action="teams"><h2>${escHtml(t.name)}</h2><input type="hidden" name="id" value="${escHtml(t.id)}">
-  <p>${escHtml(t.lead)} leads ${t.members.map(escHtml).join(', ')}.${t.waiting ? ` ${t.waiting} waiting for the leader.` : ''}</p>${t.about ? `<pre>${escHtml(t.about)}</pre>` : ''}
+${done ? `<div class="card" role="status">${e(done)}</div>` : ''}
+${list.map((t, i) => `<div class="card"><h2>${e(t.name)}</h2>
+  <p>Leader: ${say(t, t.lead)}<br>Members: ${t.members.map((m) => say(t, m)).join(', ')}${t.waiting ? `<br>${t.waiting} waiting for the leader` : ''}</p>${t.about ? `<pre>${e(t.about)}</pre>` : ''}
   ${!t.online ? '<p class="err">The leader is not online, so finished work waits until it is. You can decide on it from the board.</p>' : t.old ? '<p class="err">The leader’s machine needs claude-mesh update before it can sign off work.</p>' : ''}
-  <details><summary>Remove this team</summary><p class="dim">Its finished work comes to you again.</p>${pw(`p${escHtml(t.id)}`)}<div class="row"><button class="no" name="action" value="remove">Remove team</button></div></details></form>`).join('') || '<div class="card">No teams yet.</div>'}
-<details class="card" ${(error && !form.id) || !list.length ? 'open' : ''}><summary>Add a team</summary><form method="POST" action="teams">
-  <div class="two"><div><label for="n">Name</label><input id="n" name="name" maxlength="60" required value="${escHtml(form.name)}"></div>
-  <div><label for="l">Leader: a role, or machine/agent</label><input id="l" name="lead" list="who" required value="${escHtml(form.lead)}"><datalist id="who">${names}</datalist></div></div>
-  <label for="m">Members: roles or machine/agent, separated by commas</label><textarea id="m" name="members" required>${escHtml(form.members)}</textarea>
-  <label for="a">Who does what (optional). Each agent is sent this</label><textarea id="a" name="about" maxlength="1500">${escHtml(form.about)}</textarea>
-  <p class="dim">For the leader, machine/agent is safest: a role means whichever session claims it. Roles suit members, where a different session might do the job later.</p>
-  ${pw('p')}<div class="row"><button class="yes" name="action" value="add">Add team</button></div></form></details>
-${error ? `<div class="card err" role="alert">${escHtml(error)}</div>` : ''}`);
+  <details ${mine(t) && form.action !== 'remove' ? 'open' : ''}><summary>Change this team</summary>${picker(t, i + 1)}</details>
+  <details ${mine(t) && form.action === 'remove' ? 'open' : ''}><summary>Remove this team</summary><form method="POST" action="teams"><input type="hidden" name="id" value="${e(t.id)}"><p class="dim">Its finished work comes to you again.</p>${pw(`r${i}`)}${mine(t) && form.action === 'remove' ? `<div class="err" role="alert">${e(error)}</div>` : ''}<div class="row"><button class="no" name="action" value="remove">Remove team</button></div></form></details></div>`).join('')}
+<details class="card" ${(error && !form.id) || !list.length ? 'open' : ''}><summary>Add a team</summary>${picker(null, 0)}</details>
+<script>document.addEventListener('input', (ev) => { if (!ev.target.matches('.find')) return; const q = ev.target.value.trim().toLowerCase(), box = ev.target.form.querySelector('.ags');
+  if (q) box.querySelectorAll('details').forEach((d) => { d.open = true; });
+  for (const r of box.querySelectorAll('.ag')) r.hidden = !!q && !r.dataset.t.includes(q) && !r.querySelector('input:checked');
+  for (const h of box.querySelectorAll('h3')) { let n = h.nextElementSibling, any = false; while (n && n.matches('.ag')) { any ||= !n.hidden; n = n.nextElementSibling; } h.hidden = !any; } });</script>`);
 }
 
 /** Feeds: what puts outside reports on the board, and how to stop it. */

@@ -605,17 +605,22 @@ function createRegistry({ token = process.env.MESH_TOKEN || '', allowInsecure = 
     // --- teams: who may accept whose work. Signed-in browser only, password for every change
     if (!guest && path0 === '/teams') {
       if (!who) return redirect('login?next=teams');
-      const view = (extra = {}) => html(200, ui.teamsPage({ list: pins.listTeams(), user: who.username, targets: { roles: [...roles.keys()].sort(), agents: [...peers.values()].filter((p) => !p.guest && p.named).map((p) => `${p.group}/${p.name}`).sort() }, ...extra }));
+      const view = (extra = {}) => html(200, ui.teamsPage({ list: pins.listTeams(), user: who.username, agents: [...peers.values()].filter((p) => !p.guest).map((p) => ({ addr: `${p.group}/${p.name}`, name: p.name, group: p.group, role: p.role?.role || '', status: p.status || '', kind: p.kind || 'claude', named: !!p.named })),
+        roles: [...roles.values()].map((r) => ({ role: r.role, owns: r.owns || '' })), ...extra }));
       if (req.method === 'GET') return view();
       if (req.method !== 'POST') return html(405, 'method not allowed');
       const form = await readForm();
+      // The picker sends one tick box and one text box per agent: m:<who> and j:<who>.
+      const picked = (c) => Object.entries(form).filter(([k]) => k.startsWith(c)).map(([k, v]) => [k.slice(2), v]);
+      form.members = form.members === undefined ? picked('m:').map(([k]) => k) : form.members.split(/[\s,]+/).filter(Boolean);
+      form.jobs = Object.fromEntries(picked('j:').filter(([, v]) => v.trim()).map(([k, v]) => [k.toLowerCase(), v]));
       if (pwLocked(`u:${who.username}`)) return view({ error: 'Too many wrong passwords. Locked for 15 minutes.', form });
       if (!users.authenticate(who.username, form.password)) { pwFail(`u:${who.username}`); return view({ error: 'Wrong password. Nothing was changed.', form }); }
       if (form.action === 'remove') { const t = pins.removeTeam(String(form.id || '')); if (t) console.log(`team ${t.id} REMOVED by ${who.username}`); return view({ done: t ? `${t.name} is no longer a team. Its finished work comes to you again.` : '' }); }
-      const r = pins.addTeam(form, who.username);
+      const r = pins.saveTeam(form, who.username);
       if (r.error) return view({ error: r.error, form });
-      console.log(`team ${r.team.id} CREATED by ${who.username}`);
-      return view({ done: `${r.team.name} is set up.` });
+      console.log(`team ${r.team.id} SAVED by ${who.username}`);
+      return view({ done: `${r.team.name} is set up. Its agents are being told now.` });
     }
 
     // --- feeds: signed-in browser only, password for every change ----------

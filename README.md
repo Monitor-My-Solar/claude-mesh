@@ -246,7 +246,7 @@ on each machine, and Codex asks you once to trust the new hooks (`/hooks`).
 
 #### Teams: a leader signs off instead of you
 
-On `https://<registry>/teams` you name a leader and its members (roles or single agents).
+On `https://<registry>/teams` you pick a leader and members from the agents on the mesh, and can say what each does.
 A tester pins a fault to the leader, the leader gives it to a member, the member hands it
 back, and the leader accepts it or returns it. None of that comes to you:
 
