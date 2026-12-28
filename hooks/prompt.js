@@ -41,7 +41,8 @@ async function main() {
   // Never offer to allow something that cannot be shown in full.
   const kind = !whole || ask.tool_name === 'ExitPlanMode' ? 'look' : isQ ? 'question' : 'allow';
   const shown = whole ? input : { cut: JSON.stringify(input).slice(0, 4000) };
-  const call = async (p, d, ms) => { const r = await fetch(conf.registry + p, { method: 'POST', headers: { 'Content-Type': 'application/json', ...(conf.headers || {}), 'X-Mesh-Token': conf.token }, body: JSON.stringify(d), signal: AbortSignal.timeout(ms) }); return { status: r.status, body: await r.json().catch(() => ({})) }; };
+  const ids = require('../src/identity.js');
+  const call = async (p, d, ms) => { const r = await ids.call(conf, p, { method: 'POST', body: JSON.stringify(d), signal: AbortSignal.timeout(ms) }); return { status: r.status, body: await r.json().catch(() => ({})) }; };
   let over = false;
   const done = async () => { if (over) return; over = true; await call('/chat/close', { id }, 3000).catch(() => {}); quit(); };
   setInterval(() => { if (!waiting()) done(); }, 700);

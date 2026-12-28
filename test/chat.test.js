@@ -18,7 +18,7 @@ const me = (op, d) => req(`/office/chat/${op}`, d, { Cookie: cookie, 'X-Mesh-Off
 const WHO = { who: 'box/worker' };
 /** Run the hook as Claude Code does. */
 function hook(tool, input) {
-  const p = spawn(process.execPath, [path.join(root, 'hooks/prompt.js')], { env: { ...process.env, HOME: tmp, MESH_REGISTRY: base, MESH_CONFIG_DIR: path.join(tmp, 'cfg') }, stdio: ['pipe', 'pipe', 'pipe'] }), h = { out: '', code: null };
+  const p = spawn(process.execPath, [path.join(root, 'hooks/prompt.js')], { env: { ...process.env, HOME: tmp, MESH_REGISTRY: base, MESH_RELAY_ID: 'box', MESH_CONFIG_DIR: path.join(tmp, 'cfg') }, stdio: ['pipe', 'pipe', 'pipe'] }), h = { out: '', code: null };
   p.stdout.on('data', (d) => { h.out += d; }); p.on('close', (c) => { h.code = c; }); p.stdin.end(JSON.stringify({ session_id: SID, tool_name: tool, tool_input: input })); return h;
 }
 const asked = () => until(async () => (await me('prompts', WHO)).prompts?.[0], { what: 'the question to show' });

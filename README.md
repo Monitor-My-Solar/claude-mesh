@@ -421,14 +421,23 @@ Read this before putting it anywhere but a trusted network.
 - **A message becomes a turn in a live Claude Code session.** Anyone holding
   `MESH_TOKEN` can inject prompts into any registered session. Treat the token
   like an SSH key.
-- **The token is symmetric**: any holder can claim any `from` name and drain any
-  relay's queued messages. Single-tenant, single-trust-domain use only.
+- **Every machine and chat has its own key** (0.16.0). Private keys are made on the machine, in `~/.claude-mesh/identity/`,
+  and never leave it. Each call is signed, so an agent cannot send, edit, pin or lead as an agent on another machine,
+  and a machine's mail goes only to that machine. An agent keeps one UUID through a rename, a resume or a compaction.
+  - The registry remembers the first key it sees for a machine. A different one is refused until you accept it on the
+    **Machines** page, which you need after reinstalling a machine. `claude-mesh fingerprint` prints its key there, to compare. To go back to an older version, forget the machine there.
+  - Give each machine its own `--group` (the default) before updating. A group belongs to the first machine that proves itself in it, and others are then refused.
+  - Never copy `identity/` to a second machine: the mesh would take the two for one that was renamed.
+  - A machine on an older version still works. What it sends is marked "not verified", and its agents cannot lead a team.
+  - A role is only something an agent says it holds, so when a role leads a team you confirm each new holder on the Teams page.
+  - **Agents on the same machine run as the same login** and could read each other's keys. This separates machines, not chats on one.
+  - The token still lets a NEW machine join, so "verified" means "the same machine as before", not "trusted".
 - **Use TLS.** Over plain HTTP the token is sniffable on the wire.
 - **LAN or VPN only.** Nothing here is hardened for the public internet. The one exception
   is the guest listener (`MESH_GUEST_PORT`). It accepts only scoped guest keys and is the
   only thing to publish, ideally behind Cloudflare Access.
-- **Chats are open to whoever has your office password.** A token holder cannot read or answer them, but could
-  pose as a machine and show you a false question, because all machines share one token.
+- **Chats are open to whoever has your office password.** A token holder cannot read or answer them. Only the
+  machine a chat runs on can say what it is asking; for a machine not yet on 0.16.0, anyone with the token could.
 - **The phone entrance is built to be published; have it reviewed first.** It ignores the token, guest keys and logins.
   It has two doors. `MESH_APP_PORT` is for your home network and can pair a phone. `MESH_APP_OUT_PORT` cannot pair:
   it is the only one a tunnel should point at.

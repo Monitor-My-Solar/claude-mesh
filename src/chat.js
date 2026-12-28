@@ -23,10 +23,11 @@ function createChat({ peers, onPrompt = () => {} }) {
   const jobs = new Map();         // id -> {id, relay, kind, ..., lent, done}
   const idle = new Set();         // relays waiting for a job: {relay, wake}
   const byAddr = (a) => [...peers.values()].find((p) => !p.guest && `${p.group}/${p.name}`.toLowerCase() === String(a || '').toLowerCase());
-  const bySession = (sid) => [...peers.values()].find((p) => !p.guest && p.sessionId && p.sessionId === sid);
+  // A session id is only a machine's word, so it counts together with the machine.
+  const bySession = (sid, relay) => [...peers.values()].find((p) => !p.guest && p.sessionId && p.sessionId === sid && (relay === undefined || p.relay === relay));
   const addr = (p) => `${p.group}/${p.name}`;
   // A question belongs to the agent that raised it. If its chat now goes by another name, it is dropped, and its hook asks again under the new one.
-  const moved = (p) => { const q = bySession(p.session); return q && addr(q) !== p.addr; };
+  const moved = (p) => { const q = bySession(p.session, p.relay); return q && addr(q) !== p.addr; };
   const prune = () => { for (const [id, p] of prompts) if (Date.now() - p.seen > FRESH_MS || moved(p)) { p.wake?.(); prompts.delete(id); } };
   const view = (p) => ({ id: p.id, tool: p.tool, kind: p.kind, input: p.input, ts: p.ts, answered: !!p.answer });
   const take = (relay) => { const out = []; for (const j of jobs.values()) if (j.relay === relay && !j.lent) { j.lent = true; const { done, lent, relay: _r, ...o } = j; out.push(o); } return out; };
@@ -58,10 +59,10 @@ function createChat({ peers, onPrompt = () => {} }) {
       prune();
       if (!/^[0-9a-f]{32}$/.test(d.id)) return fail(400, 'bad id');
       if (!['question', 'allow', 'look'].includes(d.kind) || typeof d.tool !== 'string') return fail(400, 'bad prompt');
-      const p = bySession(d.session); if (!p) return fail(404, 'unknown session');
+      const p = bySession(d.session, d.relay); if (!p) return fail(404, 'unknown session');
       if (prompts.size >= MAX_PROMPTS && !prompts.has(d.id)) return fail(503, 'too many');
       const had = prompts.get(d.id);
-      if (!had) prompts.set(d.id, { id: d.id, session: d.session, addr: addr(p), cwd: String(p.cwd || ''), tool: d.tool.slice(0, 120), kind: d.kind, input: d.input, ts: Date.now(), seen: Date.now() });
+      if (!had) prompts.set(d.id, { id: d.id, session: d.session, relay: p.relay, addr: addr(p), cwd: String(p.cwd || ''), tool: d.tool.slice(0, 120), kind: d.kind, input: d.input, ts: Date.now(), seen: Date.now() });
       if (!had) onPrompt({ id: d.id, kind: d.kind, addr: addr(p) });
       return { ok: true };
     },
@@ -87,8 +88,8 @@ function createChat({ peers, onPrompt = () => {} }) {
 
     // ------------------------------------------------------------- a person
     /** Which agents have a question open here, never what it says. */
-    waiting() { prune(); return [...prompts.values()].filter((p) => !p.answer).map((p) => { const q = bySession(p.session); return q && { addr: addr(q), kind: p.kind, ts: p.ts }; }).filter(Boolean); },
-    prompts(a) { prune(); const p = byAddr(a); return p ? [...prompts.values()].filter((x) => x.session === p.sessionId).map(view) : []; },
+    waiting() { prune(); return [...prompts.values()].filter((p) => !p.answer).map((p) => { const q = bySession(p.session, p.relay); return q && { addr: addr(q), kind: p.kind, ts: p.ts }; }).filter(Boolean); },
+    prompts(a) { prune(); const p = byAddr(a); return p ? [...prompts.values()].filter((x) => x.session === p.sessionId && x.relay === p.relay).map(view) : []; },
     get(id) { prune(); return prompts.get(id); },
     tidy, online: (a) => !!byAddr(a),
     status(a) { return byAddr(a)?.status || ''; },

@@ -37,7 +37,7 @@ const GRACE_MS  = Number(process.env.MESH_PIN_GRACE_MS  || 10 * MIN);   // holde
 const REMIND_MS = Number(process.env.MESH_PIN_REMIND_MS || 30 * MIN);   // holder idle on a claimed pin: remind it once
 const CYCLE_MS  = Number(process.env.MESH_PIN_CYCLE_MS  || 6 * 60 * MIN);  // nobody took it: agents already asked may be asked again
 const SINCE = [0, 10, 0];                // the first version whose CLI has `pin`: older ones could be woken but could not claim
-const LEAD_SINCE = [0, 13, 0];           // the first version whose CLI can lead a team
+const LEAD_SINCE = [0, 16, 0];           // the first version that can prove which agent is calling
 const LEAD_MS   = Number(process.env.MESH_PIN_LEAD_MS   || 60 * MIN);   // work waiting for a leader: remind it this often
 const MAX_ROUNDS = Number(process.env.MESH_PIN_ROUNDS || 5);            // sent back this often by a leader: a person should look
 const MAX_TEAMS = 20, MAX_MEMBERS = 20;
@@ -61,8 +61,9 @@ function createPins({ peers, roles, enqueue, persist, record }) {
   let seq = 0;
 
   const addr = (p) => `${p.group}/${p.name}`;
-  const authorOf = (p) => (p ? { name: addr(p), sid: p.sessionId || '' } : null);
-  const isPeer = (p, who) => !!who && ((!!who.sid && p.sessionId === who.sid) || addr(p) === who.name);
+  const authorOf = (p) => (p ? { name: addr(p), sid: p.sessionId || '', ...(p.uuid ? { uuid: p.uuid } : {}) } : null);
+  // A session id is only something a machine says, so it counts on the machine (group) it came from and nowhere else.
+  const isPeer = (p, who) => !!who && ((!!who.uuid && p.uuid === who.uuid) || (!!who.sid && p.sessionId === who.sid && p.group === String(who.name).split('/')[0]) || addr(p) === who.name);
   const find = (who) => (who ? [...peers.values()].find((p) => !p.guest && isPeer(p, who)) || null : null);
   const log = (pin, who, what, note = '') => {
     pin.log.push({ ts: Date.now(), who, what, ...(note ? { note: text(note, 2000) } : {}) });
@@ -96,10 +97,12 @@ function createPins({ peers, roles, enqueue, persist, record }) {
   // ------------------------------------------------------------------ teams
   /** Is this session the one a team names? A role means whoever holds exactly that role. */
   const fits = (t, p) => !!p && !p.guest && (t.kind === 'agent' ? isPeer(p, t) : p.role?.role === t.name && (!t.group || p.group === t.group));
-  const ledBy = (p) => [...teams.values()].filter((t) => fits(t.lead, p));
+  /** May this session act as the team's leader? It must have proved who it is, and anyone can SAY it holds a role, so the user confirms that once. */
+  const leads = (t, p) => fits(t.lead, p) && !!p.uuid && (t.lead.kind === 'agent' || (t.lead.ok || []).includes(p.uuid));
+  const ledBy = (p) => [...teams.values()].filter((t) => leads(t, p));
   const teamOf = (p) => [...teams.values()].find((t) => !fits(t.lead, p) && t.members.some((m) => fits(m, p))) || null;
   const leaders = (t) => [...peers.values()].filter((p) => fits(t.lead, p));
-  const inTeam = (t, p) => fits(t.lead, p) || t.members.some((m) => fits(m, p));
+  const inTeam = (t, p) => leads(t, p) || t.members.some((m) => fits(m, p));
   /** Whether the pin's author is in this team, judged when it was written so that going offline changes nothing. */
   const ours = (t, pin) => pin.origin === 'agent' && (pin.byTeams || []).includes(t.id);
   /** The team whose leader decides on a pin that was handed in, or null when the user does. */
@@ -160,7 +163,7 @@ function createPins({ peers, roles, enqueue, persist, record }) {
   const describe = (pin) => [`What ${pin.origin === 'user' ? `your user ${pin.user}` : pin.origin === 'feed' ? 'the person reporting it' : `agent ${pin.by.name}`} wrote (quoted with |):`, quote(pin.title), quote(pin.body || '(no details)'),
     ...(pin.link ? [quote(`Link: ${pin.link}`)] : [])].join('\n');
 
-  const tell = (p, pin, body, extra = {}) => enqueue({ to: p.name, from: 'mesh pin board', fromAddr: '', intent: 'pin', body, ...extra });
+  const tell = (p, pin, body, extra = {}) => enqueue({ to: p.key, from: 'mesh pin board', fromAddr: '', intent: 'pin', body, ...extra });
 
   function offer(pin, p) {
     pin.offers.push({ sid: p.sessionId || '', name: addr(p), ts: Date.now() });
@@ -204,7 +207,7 @@ function createPins({ peers, roles, enqueue, persist, record }) {
   function placeAll() {
     let any = false; const who = (m) => label(m) + (m.job ? ` (${m.job})` : '');
     for (const t of teams.values()) for (const p of peers.values()) {
-      const lead = fits(t.lead, p), key = p.sessionId || addr(p);
+      const lead = fits(t.lead, p); if (lead && !leads(t, p)) continue; const key = p.sessionId || addr(p);
       if (!inTeam(t, p) || !current(p, lead ? LEAD_SINCE : SINCE) || (t.told ||= []).includes(key)) continue;
       t.told.push(key); if (t.told.length > 200) t.told.shift(); any = true;
       tell(p, null, [`Your user ${t.by} put you in the team "${t.name}".`, lead ? 'You LEAD it.' : `${label(t.lead)} leads it.`, `Members: ${t.members.map(who).join(', ')}.`,
@@ -221,7 +224,7 @@ function createPins({ peers, roles, enqueue, persist, record }) {
   }
   /** Tell a team's leader that work is waiting for it. */
   function tellLead(pin) {
-    const t = withLead(pin), rank = (p) => (ready(p) ? 2 : p.status === 'waiting' ? 0 : 1), p = t && leaders(t).filter((x) => current(x, LEAD_SINCE)).sort((a, b) => rank(b) - rank(a) || b.seen - a.seen)[0];
+    const t = withLead(pin), rank = (p) => (ready(p) ? 2 : p.status === 'waiting' ? 0 : 1), p = t && leaders(t).filter((x) => leads(t, x) && current(x, LEAD_SINCE)).sort((a, b) => rank(b) - rank(a) || b.seen - a.seen)[0];
     if (!p) return false;
     pin.leadTold = Date.now();
     tell(p, pin, [`${pin.result.by} handed in ${pin.id}. You lead the team "${t.name}", so you review it. Check the work itself, not only what it says.`, ...times(pin), '',
@@ -298,6 +301,8 @@ function createPins({ peers, roles, enqueue, persist, record }) {
   // ---- what a team's leader may do. Being the leader is checked here, on every call.
   function leading(id, peer) {
     const pin = get(id); if (!pin || pin.state === 'new') return fail(404, `no pin ${line(id, 20)}`);
+    const old = peer && !ledBy(peer).length && [...teams.values()].find((t) => fits(t.lead, peer));
+    if (old) return fail(403, peer.uuid ? `your user has not confirmed that you lead "${old.name}" yet. They can do it on the Teams page` : 'this machine is on an older claude-mesh and cannot prove who you are. Ask your user to run `claude-mesh update` here');
     if (!peer || !ledBy(peer).length) return fail(403, 'only the leader of a team can do that. Your user makes teams on the board, under Teams');
     if (!current(peer, LEAD_SINCE)) return fail(403, 'this machine is on an older claude-mesh. Ask your user to run `claude-mesh update` here');
     return { pin };
@@ -305,7 +310,7 @@ function createPins({ peers, roles, enqueue, persist, record }) {
   function judged(id, peer) {
     const r = leading(id, peer); if (r.error) return r; const t = withLead(r.pin);
     if (!t) return fail(409, r.pin.state === 'review' ? `${r.pin.id} is waiting for your user, not for you` : `${r.pin.id} is ${r.pin.state}, so there is nothing to review`);
-    if (!fits(t.lead, peer)) return fail(403, `${r.pin.id} is for ${label(t.lead)} to review`);
+    if (!leads(t, peer)) return fail(403, `${r.pin.id} is for ${label(t.lead)} to review`);
     return isPeer(peer, r.pin.holder) ? fail(403, 'you cannot accept your own work') : { pin: r.pin, team: t };
   }
   function assign(id, peer, to, body) {
@@ -346,7 +351,7 @@ function createPins({ peers, roles, enqueue, persist, record }) {
     const r = leading(id, peer); if (r.error) return r; const pin = r.pin, why = text(body, 4000), t = withLead(pin);
     if (!why) return fail(400, 'say what your user needs to decide, and why');
     if (pin.state === 'claimed' && isPeer(peer, pin.holder)) pin.result = { summary: why, link: '', by: addr(peer), ts: Date.now() };
-    else if (!t || !fits(t.lead, peer)) return fail(409, pin.state === 'review' && !t ? `${pin.id} is already waiting for your user` : `${pin.id} is not with you: claim it first`);
+    else if (!t || !leads(t, peer)) return fail(409, pin.state === 'review' && !t ? `${pin.id} is already waiting for your user` : `${pin.id} is not with you: claim it first`);
     return toUser(pin, addr(peer), why);
   }
   const act = { assign: (d, p) => assign(d.id, p, d.to, d.body), approve: (d, p) => accept(d.id, p, d.body), back: (d, p) => sendBack(d.id, p, d.body), 'ask-user': (d, p) => askUser(d.id, p, d.body) };
@@ -373,15 +378,30 @@ function createPins({ peers, roles, enqueue, persist, record }) {
     if (taken) return fail(409, `${taken.n} is already in the team ${taken.t.name}`);
     const t = { ...(was || { id: `T${Date.now().toString(36)}${teams.size}`, created: Date.now() }), name, about: text(d.about, 1500), lead, members, told: [], by: user };
     if (was) for (const p of peers.values()) if (inTeam(was, p) && !inTeam(t, p) && (was.told || []).includes(p.sessionId || addr(p))) tell(p, null, `Your user took you out of the team "${was.name}". Work you hand in goes to your user for review.`);
+    // The user picked this role seeing who holds it (d.seen). Anyone they were not shown is confirmed first.
+    if (t.lead.kind === 'role') t.lead.ok = was && label(was.lead) === label(t.lead) ? was.lead.ok || [] : leaders(t).map((p) => p.uuid).filter((id) => id && (d.seen || []).includes(id));
     teams.set(t.id, t);
     // Work already on the board counts too, as long as the team wrote it. What waits for the user stays with the user.
     for (const pin of pins.values()) if (pin.origin === 'agent' && LIVE.has(pin.state)) { if (pin.state === 'review') { if (!withLead(pin)) pin.toUser = true; } else { const p = find(pin.by); if (p && inTeam(t, p) && !(pin.byTeams ||= []).includes(t.id)) pin.byTeams.push(t.id); } }
     persist(); tick(); return { team: t };
   }
+  /** A group has another name now. With a chat's id, what named that chat follows it; without, what named the machine as a whole. Other machines' work is never touched. */
+  function regroup(from, to, sid = '') {
+    const one = (w) => { if (!w) return; if (sid) { if (w.sid === sid && String(w.name).startsWith(`${from}/`)) w.name = to + w.name.slice(from.length); } else { if (w.group === from) w.group = to; if (w.kind === 'group' && w.name === from) w.name = to; } };
+    for (const t of teams.values()) [t.lead, ...t.members].forEach(one);
+    for (const pin of pins.values()) { [pin.to, pin.holder, ...(pin.offers || [])].forEach(one); if (pin.origin === 'agent') one(pin.by); }
+    persist();
+  }
+  /** The user says this agent is the right holder of a leading role. */
+  function confirmLeader(id, uuid) {
+    const t = teams.get(id), p = t && t.lead.kind === 'role' && leaders(t).find((x) => x.uuid && x.uuid === uuid); if (!p) return fail(404, 'that agent is not online any more');
+    t.lead.ok = [...(t.lead.ok || []), uuid].slice(-20); persist(); tick(); return { team: t, name: addr(p) };
+  }
   function removeTeam(id) { const t = teams.get(id); if (t) { teams.delete(id); persist();
     for (const p of peers.values()) if (inTeam(t, p) && (t.told || []).includes(p.sessionId || addr(p))) tell(p, null, `Your user removed the team "${t.name}". Finished work goes to your user for review again.`); } return t; }    // what waited for its leader now waits for the user
   const listTeams = () => [...teams.values()].map((t) => { const on = leaders(t); return { id: t.id, name: t.name, about: t.about || '', lead: label(t.lead), members: t.members.map(label), jobs: Object.fromEntries([t.lead, ...t.members].filter((m) => m.job).map((m) => [label(m), m.job])), by: t.by, created: t.created,
-    online: on.length, old: on.length > 0 && !on.some((p) => current(p, LEAD_SINCE)), waiting: [...pins.values()].filter((p) => withLead(p) === t).length }; });
+    online: on.length, old: on.length > 0 && !on.some((p) => p.uuid && current(p, LEAD_SINCE)),
+    asking: t.lead.kind === 'role' ? on.filter((p) => p.uuid && !leads(t, p)).map((p) => ({ uuid: p.uuid, name: addr(p) })) : [], waiting: [...pins.values()].filter((p) => withLead(p) === t).length }; });
 
   function cancel(id, peer) {
     const pin = get(id); if (!pin) return fail(404, `no pin ${line(id, 20)}`);
@@ -461,6 +481,6 @@ function createPins({ peers, roles, enqueue, persist, record }) {
     const to = address(raw), v = line(raw, 60).toLowerCase();
     return to.error && /^[a-z][a-z0-9-]{1,40}$/.test(v) ? { kind: 'role', name: v } : to;
   }
-  return { act, saveTeam, removeTeam, listTeams, target, waiting, create, claim, note, release, submit, cancel, decide, get, list, view, forRelay, tick, toJSON, restore };
+  return { act, regroup, confirmLeader, saveTeam, removeTeam, listTeams, target, waiting, create, claim, note, release, submit, cancel, decide, get, list, view, forRelay, tick, toJSON, restore };
 }
 module.exports = { createPins };

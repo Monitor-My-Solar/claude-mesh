@@ -440,7 +440,7 @@
   canvas.addEventListener('pointerup', up); canvas.addEventListener('pointercancel', up); canvas.addEventListener('pointerleave', () => { hover = null; });
   canvas.addEventListener('wheel', (e) => { e.preventDefault(); const p = pos(e); zoom(p.x, p.y, Math.exp(-e.deltaY * .0014)); }, { passive: false });
   addEventListener('keydown', (e) => { if (e.key === 'Escape') select(null); });
-  $('openlib').onclick = () => window.Library.open(); $('openboard').onclick = () => openDesk('Pin board', 'board'); $('openfeeds').onclick = () => openDesk('Feeds', 'feeds'); $('openphones').onclick = () => openDesk('Phones', 'phones'); $('openguests').onclick = () => openDesk('Guest keys', 'guests'); $('fit').onclick = fit; $('demo').onclick = () => setDemo(!demo); $('find').oninput = residents;
+  $('openlib').onclick = () => window.Library.open(); $('openboard').onclick = () => openDesk('Pin board', 'board'); $('openfeeds').onclick = () => openDesk('Feeds', 'feeds'); $('openphones').onclick = () => openDesk('Phones', 'phones'); $('openmachines').onclick = () => openDesk('Machines', 'machines'); $('openguests').onclick = () => openDesk('Guest keys', 'guests'); $('fit').onclick = fit; $('demo').onclick = () => setDemo(!demo); $('find').oninput = residents;
   const lightName = () => { $('light').textContent = `Light: ${light}`; };
   $('light').onclick = () => { light = { clock: 'day', day: 'night', night: 'clock' }[light] || 'clock'; lightName(); };
   $('toggle').onclick = () => { const hide = document.body.classList.toggle('wide'); $('toggle').textContent = hide ? 'Show panel' : 'Hide panel'; $('toggle').setAttribute('aria-expanded', !hide); };

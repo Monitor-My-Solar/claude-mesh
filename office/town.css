@@ -19,8 +19,8 @@ li small { display:block; color:var(--soft); font-size:13px; }
 #needslist { max-height:200px; overflow-y:auto; }
 input { width:100%; padding:8px 10px; border:2px solid var(--ink); border-radius:8px; background:#fff; color:inherit; font:inherit; font-size:16px; }
 #tools { position:absolute; left:12px; bottom:12px; display:flex; flex-wrap:wrap; gap:6px; max-width:calc(100% - 24px); }
-#tools button, #tools a, #card button, #openlib, #openboard, #openguests, #openphones, #openfeeds, #libclose, #deskclose { padding:7px 12px; border:2px solid var(--ink); border-radius:8px; background:var(--paper); color:var(--ink); font:inherit; cursor:pointer; }
-#tools button:hover, #tools a:hover, #card button:hover, #openlib:hover, #openboard:hover, #openguests:hover, #openphones:hover, #openfeeds:hover, #libclose:hover, #deskclose:hover { background:#fff; } #demo[aria-pressed=true] { background:#ffd257; }
+#tools button, #tools a, #card button, #openlib, #openboard, #openguests, #openphones, #openmachines, #openfeeds, #libclose, #deskclose { padding:7px 12px; border:2px solid var(--ink); border-radius:8px; background:var(--paper); color:var(--ink); font:inherit; cursor:pointer; }
+#tools button:hover, #tools a:hover, #card button:hover, #openlib:hover, #openboard:hover, #openguests:hover, #openphones:hover, #openmachines:hover, #openfeeds:hover, #libclose:hover, #deskclose:hover { background:#fff; } #demo[aria-pressed=true] { background:#ffd257; }
 :focus-visible { outline:3px solid #2f7fd0; outline-offset:2px; }
 #banner { position:absolute; top:12px; left:50%; transform:translateX(-50%); max-width:calc(100% - 24px); width:max-content; padding:8px 16px; border:2px solid var(--ink); border-radius:8px; background:#ffd257; font-weight:600; text-align:center; }
 #banner.bad { background:var(--clay); color:#fff; }

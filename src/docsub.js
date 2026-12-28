@@ -280,6 +280,14 @@ function createDocSubs({ peers, resolve, enqueue, persist, may = () => true }) {
     for (const k of d?.optOut || []) optOut.add(k);
     for (const [k, v] of d?.seen || []) seen.set(k, v);
   }
+  /** Sessions are filed under other names now: fn(name) gives the new one, or the same. */
+  function rekey(fn) {
+    const k2 = (k) => (k.startsWith('session:') ? `session:${fn(k.slice(8))}` : k), id2 = (id) => { const i = id.indexOf('\0'); return `${id.slice(0, i)}\0${k2(id.slice(i + 1))}`; };
+    for (const [p, set] of subs) if ([...set].some((k) => k2(k) !== k)) subs.set(p, new Set([...set].map(k2)));
+    for (const m of [offline, seen]) for (const [k, v] of [...m]) if (k2(k) !== k) { m.delete(k); m.set(k2(k), m === offline ? [...(m.get(k2(k)) || []), ...v] : v); }
+    for (const id of [...optOut]) if (id2(id) !== id) { optOut.delete(id); optOut.add(id2(id)); }
+    for (const n of pending.values()) n.key = k2(n.key);
+  }
   /** Forget offline notices nobody came back for within a week. */
   function prune() {
     // Session-keyed subscriptions die with their session (after a grace
@@ -312,7 +320,7 @@ function createDocSubs({ peers, resolve, enqueue, persist, may = () => true }) {
   function flushAll() { for (const id of [...pending.keys()]) flush(id); }
 
   return { keyFor, writerKeys, subscribe, unsubscribe, subscribersOf, list, changed, onRegister,
-           toJSON, restore, flushAll, targetFor, prune, count, countOut, forget };
+           toJSON, restore, flushAll, targetFor, prune, count, countOut, forget, rekey };
 }
 
 module.exports = { createDocSubs, matches };

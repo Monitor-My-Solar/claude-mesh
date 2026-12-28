@@ -39,17 +39,25 @@ function waitSecs(rest) {
   return v && Number.isFinite(n) && n > 0 ? n : 110;
 }
 
+const answered = (m) => `answer from ${m.fromAddr || m.from}${m.unverified ? ' (NOT VERIFIED: its machine cannot yet prove who sent this)' : ''}:`;
 const NO_REPLY_YET = (to) =>
   `no reply yet from ${to}. This is not a failure: the message was delivered, and when ` +
   `${to} answers, the reply will arrive in this session as a cross-session message. ` +
   'Carry on with other work and do not re-send the question.';
 
+let meNow;                    // the chat this command runs in, looked up once
 async function api(path, conf, opts = {}) {
-  const res = await fetch(conf.registry + path, {
-    headers: { 'Content-Type': 'application/json', ...(conf.headers || {}), ...(conf.token ? { 'X-Mesh-Token': conf.token } : {}) },
-    ...opts,
-  });
-  const body = await res.json().catch(() => ({}));
+  const ids = require('../src/identity.js');
+  if (meNow === undefined) meNow = selfSession();
+  let res = await ids.call(conf, path, opts, opts.asMachine ? '' : meNow?.id), body = await res.json().catch(() => ({}));
+  if (body.code === 'enrol' && meNow) {
+    // Newer than the relay's last round: introduce this chat now, as its machine.
+    const r = await ids.call(conf, '/register', { method: 'POST', body: JSON.stringify(ids.registration(meNow, conf, conf.name ? { name: conf.name } : {})) });
+    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || `could not register this chat (${r.status})`);
+    res = await ids.call(conf, path, opts, meNow.id); body = await res.json().catch(() => ({}));
+    // Still no key of its own: its machine speaks for it.
+    if (body.code === 'enrol') { res = await ids.call(conf, path, opts); body = await res.json().catch(() => ({})); }
+  }
   if (!res.ok) {
     const e = new Error(body.error || `${res.status} ${path}`);
     if (body.online) e.online = body.online;
@@ -161,6 +169,7 @@ const HELP = `claude-mesh — LAN inter-agent messaging for Claude Code
                                                  (see: claude-mesh help files)
   claude-mesh pins | pin add|claim|submit ...    the pin board: work for agents, reviewed by
                                                  the user (see: claude-mesh help pins)
+  claude-mesh fingerprint                        this machine's key, to compare with the Machines page
   claude-mesh pairphone                          pair the phone app: shows a QR code. For your user,
                                                  not agents: it asks for the office password
   claude-mesh local                              live sessions on this machine
@@ -694,13 +703,14 @@ async function main() {
     if (reachable) {
       let mine = [];
       try {
-        const { routes } = await api(`/routes?relay=${encodeURIComponent(conf.relayId)}`, conf);
+        const { routes } = await api(`/routes?relay=${encodeURIComponent(conf.relayId)}`, conf, { asMachine: true });
         mine = routes;
       } catch {}
       // A guest's sessions are registered as "<id>-<name>".
       const registered = new Set(mine.map((r) => conf.guestPrefix && r.name.startsWith(conf.guestPrefix)
         ? r.name.slice(conf.guestPrefix.length) : r.name));
-      const missing = local.filter((s) => !registered.has(s.slug));
+      const ids = new Set(mine.map((r) => r.sessionId).filter(Boolean));
+      const missing = local.filter((s) => !registered.has(s.slug) && !ids.has(s.sessionId));
       if (!local.length) {
         console.log('relay    (no local sessions to register)');
       } else if (!missing.length) {
@@ -837,11 +847,13 @@ async function main() {
     return;
   }
 
+  if (cmd === 'fingerprint') return console.log(require('../src/identity.js').fingerprint());
+
   if (cmd === 'peers') {
     const g = arg(rest, '--group');          // no filter unless asked
     const { peers } = await api(`/peers${g ? `?group=${encodeURIComponent(g)}` : ''}`, conf);
     if (!peers.length) return console.log(g ? `(no peers in group '${g}')` : '(no peers online)');
-    const byGroup = new Map();
+    const byGroup = new Map(), mixed = peers.some((p) => p.verified);      // an older registry verifies nobody: say nothing then
     for (const p of peers) {
       if (!byGroup.has(p.group)) byGroup.set(p.group, []);
       byGroup.get(p.group).push(p);
@@ -857,7 +869,7 @@ async function main() {
         const tag = p.named ? ' *' : '  ';
         const kind = (p.kind || 'claude').padEnd(6);
         const role = p.role?.role ? `  role=${p.role.role}` : '';
-        console.log(`  ${p.name.padEnd(30)}${tag}${kind} ${st}  ${(p.cwd || '-').padEnd(30)} ${age}s ago${role}`);
+        console.log(`  ${p.name.padEnd(30)}${tag}${kind} ${st}  ${(p.cwd || '-').padEnd(30)} ${age}s ago${role}${mixed && !p.verified && !p.guest ? '  (not verified)' : ''}`);
       }
     }
     const named = peers.find((p) => p.named) || peers[0];
@@ -1151,6 +1163,7 @@ async function main() {
       console.log(NO_REPLY_YET(to));
       process.exit(2);
     }
+    console.error(answered(got));
     console.log(got.body);
     return;
   }
@@ -1195,6 +1208,7 @@ async function main() {
       console.log(NO_REPLY_YET(to));
       process.exit(2);
     }
+    console.error(answered(got));
     console.log(got.body);
     return;
   }

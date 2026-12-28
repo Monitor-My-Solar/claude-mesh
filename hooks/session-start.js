@@ -7,7 +7,7 @@
  *   "SessionStart": [{ "hooks": [{ "type": "command",
  *      "command": "node /path/to/claude-mesh/hooks/session-start.js" }] }]
  */
-const cfg = require('../src/config.js').load();
+const cfg = require('../src/config.js').load(), ids = require('../src/identity.js');
 
 const { registry: REGISTRY, token: TOKEN, relayId: RELAY_ID } = cfg;
 const GROUP = String(cfg.group || '').toLowerCase();
@@ -53,27 +53,12 @@ process.stdin.on('end', async () => {
   let roles = [];
   const myRole = me?.role || require('../src/role.js').readRole(input.cwd || '');
   try {
-    await fetch(`${REGISTRY}/register`, {
-      method: 'POST', headers,
-      body: JSON.stringify({
-        name, group: GROUP, host: RELAY_ID, cwd: input.cwd || '',
-        socket: sock, relay: RELAY_ID,
-        // The session volunteers its own inbox token: only code running INSIDE
-        // the session can read it, so registering is an explicit opt-in to
-        // being addressable. The relay cannot obtain this any other way.
-        kind: me?.kind || 'claude',
-        route: me?.route || null,
-        token: me?.route?.token || process.env.CLAUDE_CODE_MESSAGING_TOKEN || '',
-        // Report the version here too: a session registered by the hook rather
-        // than by a relay would otherwise show as an unknown version forever.
-        version: require('../src/version.js').full,
-        named: me?.named || false,
-        role: me?.role || require('../src/role.js').readRole(input.cwd || ''),
-        sessionId: input.session_id || me?.id || '',
-        status: me?.status || '',
-        pid: Number(pid) || null,
-      }),
-    });
+    // Signed with this machine's key. The session volunteers its own inbox token:
+    // only code running INSIDE it can read that, so registering is an explicit
+    // opt-in to being addressable.
+    await ids.call(cfg, '/register', { method: 'POST', body: JSON.stringify(ids.registration(
+      { kind: 'claude', ...(me || {}), slug: name, id: input.session_id || me?.id || '', cwd: input.cwd || '', role: myRole, pid: Number(pid) || null },
+      cfg, { socket: sock, token: me?.route?.token || process.env.CLAUDE_CODE_MESSAGING_TOKEN || '' })) });
     const r = await fetch(`${REGISTRY}/peers?group=${encodeURIComponent(GROUP)}`, { headers });
     roster = (await r.json()).peers.filter((p) => p.name !== name);
     // Older registries have no /roles; the directory is then just omitted.

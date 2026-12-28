@@ -8,16 +8,16 @@ const TOKEN = 'test-token-0123456789', PW = 'correct horse 1', ROOT = path.join(
 Object.assign(process.env, { MESH_STATE: path.join(tmp, 'state.json'), MESH_USERS: path.join(tmp, 'users.json'), MESH_GUESTS: path.join(tmp, 'guests.json'), MESH_TOKEN: TOKEN, MESH_CONFIG_DIR: path.join(tmp, 'cfg'), MESH_PIN_TICK_MS: '50', MESH_PIN_LEAD_MS: '400', MESH_RATE_MAX: '1000', MESH_PAIR_MAX: '1000' });
 const { createRegistry } = require('../src/registry.js'), { stamp, span } = require('../src/time.js');
 let base, server, cookie;
-const call = async (p, o = {}) => { const r = await fetch(base + p, { headers: { 'Content-Type': 'application/json', 'X-Mesh-Token': TOKEN }, ...o }); return { status: r.status, body: await r.json().catch(() => ({})) }; };
+const ids = require('../src/identity.js'), call = async (p, o = {}) => { const r = await ids.call({ registry: base, token: TOKEN, relayId: 'box' }, p, o); return { status: r.status, body: await r.json().catch(() => ({})) }; };
 const post = (p, b) => call(p, { method: 'POST', body: JSON.stringify(b) });
-const reg = (n, r, x = {}) => post('/register', { name: n, group: 'box', relay: 'box', sessionId: `sid-${n}`, status: 'idle', named: true, version: '0.13.0+t', socket: '/x', token: 'x', ...(r ? { role: { role: r, owns: 'x' } } : {}), ...x });
-const mail = async () => { const m = (await call('/inbox?relay=box&wait=0.01')).body.messages || []; if (m.length) await post('/ack', { ids: m.map((x) => x.id) }); return m; };
+const reg = (n, r, x = {}) => post('/register', { name: n, group: 'box', relay: 'box', sessionId: `sid-${n}`, status: 'idle', named: true, version: '0.16.0+t', keyed: true, agentKey: ids.agentKey(`sid-${n}`).pub, socket: '/x', token: 'x', ...(r ? { role: { role: r, owns: 'x' } } : {}), ...x });
+const mail = async () => { const m = (await call('/inbox?relay=box&wait=0.01')).body.messages || []; for (const x of m) x.to = x.to.split('\u0001')[0]; if (m.length) await post('/ack', { ids: m.map((x) => x.id) }); return m; };
 const act = async (a, from, id, x = {}) => { const r = await post(`/pins/${a}`, { from: `box/${from}`, id, ...x }); return { status: r.status, error: r.body.error, pin: r.body.pin, brief: r.body.brief }; };
 const pin = async (from, to, title = 'slow query') => (await act('add', from, '', { to, title, body: 'details' })).pin.id;
 const show = async (id) => (await call(`/pins?id=${id}`)).body.pin;
 const form = async (p, f, c = cookie) => { const r = await fetch(base + p, { method: 'POST', redirect: 'manual', headers: { 'Content-Type': 'application/x-www-form-urlencoded', ...(c ? { Cookie: c } : {}) }, body: new URLSearchParams(f) }); return { status: r.status, headers: r.headers, text: await r.text() }; };
-const team = (f) => form('/teams', { action: 'add', password: PW, name: 'NADB', lead: 'db-lead', members: 'db, box/bench', ...f });
-const to = (l, n) => l.filter((m) => m.to === n);
+const seen = async () => (await call('/peers')).body.peers.map((p) => p.uuid).join(' '), team = async (f) => form('/teams', { action: 'add', password: PW, name: 'NADB', lead: 'db-lead', members: 'db, box/bench', seen: await seen(), ...f });
+const to = (l, n) => l.filter((m) => m.to === n);      // mail() drops the machine the registry files a chat under
 
 test('only a signed-in person with the password can make a team', async () => {
   const s = await form('/setup', { username: 'zak', password: PW }, ''); cookie = s.headers.get('set-cookie').split(';')[0];
@@ -51,7 +51,7 @@ test('the leader finishes its own team\'s pins; anyone else\'s still go to the u
 
 test('the page lists who can be picked; a team can be changed, and only the ones affected are told they left', async () => {
   const page = async () => (await fetch(`${base}/teams`, { headers: { Cookie: cookie } })).text(); let h = await page(); for (const v of ['box/lead', 'box/worker', 'box/bench', 'box/other', 'db-lead']) assert.ok(h.includes(`name="lead" value="${v}"`) && h.includes(`name="m:${v}"`), v);
-  const id = /name="id" value="(T[^"]+)"/.exec(h)[1], save = (f) => form('/teams', { action: 'save', id, password: PW, name: 'NADB', lead: 'box/lead', 'm:db': 'on', ...f }); await post('/deregister', { name: 'bench' });
+  const SEEN = await seen(), id = /name="id" value="(T[^"]+)"/.exec(h)[1], save = (f) => form('/teams', { action: 'save', id, password: PW, name: 'NADB', lead: 'box/lead', 'm:db': 'on', seen: SEEN, ...f }); await post('/deregister', { name: 'bench' });
   assert.ok((await save({ 'm:box/bench': 'on', 'm:box/lead': 'on', 'm:box/other': 'on', 'j:box/other': 'web <b>pages</b>', 'j:box/lead': 'decides' })).text.includes('is set up')); h = await page(); assert.ok(h.includes('(web &lt;b&gt;pages&lt;/b&gt;)') && h.includes('not online right now'));
   let l = await mail(); assert.ok(to(l, 'other').some((m) => m.body.includes('Your job in it: web <b>pages</b>')) && to(l, 'lead').some((m) => /You LEAD it/.test(m.body) && /Your job in it: decides/.test(m.body)));
   assert.ok((await save({ lead: 'box/nobody' })).text.includes('no agent')); assert.ok((await form('/teams', { action: 'save', id, password: PW, name: 'NADB', lead: 'box/lead' })).text.includes('at least one member'));

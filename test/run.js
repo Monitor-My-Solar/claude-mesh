@@ -4,7 +4,7 @@
 const { spawnSync } = require('child_process');
 const path = require('path');
 
-const suites = ['registry.test.js', 'guests.test.js', 'role.test.js', 'merge.test.js', 'docsub.test.js', 'files.test.js', 'pins.test.js', 'teams.test.js', 'office.test.js', 'chat.test.js', 'app.test.js', 'hook.test.js', 'feeds.test.js', 'peer.test.js', 'e2e.test.js', 'e2e-guest.test.js'];
+const suites = require('fs').readdirSync(__dirname).filter((f) => f.endsWith('.test.js')).sort();     // every one: a list by hand left two out
 let failed = 0;
 
 for (const s of suites) {

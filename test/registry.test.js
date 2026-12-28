@@ -742,12 +742,12 @@ test('activity: an answer collected by a waiting ask is recorded too', async () 
   const ev = (await api(`/activity?since=${start}`)).body.events;
   assert.deepStrictEqual(ev.map((e) => e.from), ['ga/acta', 'ga/actb']);
   // An asker whose own address does not resolve still gets its answer logged.
-  const w2 = api('/await?id=orphan-ask&wait=5');
+  const q2 = (await post('/send', { to: 'gA/actb', from: 'a-plain-shell', body: 'q' })).body.id, w2 = api(`/await?id=${q2}&wait=5`);
   await sleepMs(100);
-  await post('/send', { to: 'gone/nobody', from: 'gA/actb', body: 'a', re: 'orphan-ask' });
+  await post('/send', { to: 'gone/nobody', from: 'gA/actb', body: 'a', re: q2 });
   assert.ok((await w2).body.reply);
   const last = (await api('/activity')).body.events.pop();
-  assert.deepStrictEqual([last.from, last.to, last.re], ['ga/actb', '', 'orphan-ask']);
+  assert.deepStrictEqual([last.from, last.to, last.re], ['ga/actb', '', q2]);
 });
 
 test('queue: shows undelivered mail both ways, then empties once acked', async () => {

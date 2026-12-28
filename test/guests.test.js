@@ -95,6 +95,7 @@ test('guest sessions: prefixed name, forced group, no role, cannot take over a L
   assert.strictEqual(all.find((p) => p.name === 'fwagent').group, 'g1', 'LAN session untouched');
   // The LAN cannot take the guest's name either.
   assert.strictEqual((await reg('dan~fwagent')).status, 409);
+  assert.strictEqual((await reg('dan~away')).status, 409, 'nor one whose session is offline');
   // Roles still resolve to the LAN session.
   const s = await post('/send', { to: 'web', from: 'g1/fwagent', body: 'hi' });
   assert.strictEqual(s.body.to, 'g1/other');

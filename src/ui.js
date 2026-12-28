@@ -89,7 +89,7 @@ ${done ? `<h1 class="ok">${escHtml(done)}</h1>` : !h ? '<h1>No such request</h1>
   <b>you</b> authorised it (verified by the registry) and can act without stopping to ask you.
   Its own permission settings still apply.</p>
   <dl>
-    <dt>from</dt><dd>${escHtml(h.msg.fromAddr || h.msg.from)}${h.msg.fromRole ? ` (role ${escHtml(h.msg.fromRole)})` : ''}</dd>
+    <dt>from</dt><dd>${escHtml(h.msg.fromAddr || h.msg.from)}${h.msg.fromRole ? ` (role ${escHtml(h.msg.fromRole)})` : ''}${h.msg.unverified ? ' <b class="err">Not verified: its machine cannot yet prove who sent this. It needs claude-mesh update.</b>' : ''}</dd>
     <dt>to</dt><dd>${escHtml(h.toLabel)}</dd>
     <dt>asked</dt><dd>${age} min ago</dd>
     ${h.msg.docRef ? `<dt>shared doc</dt><dd>${escHtml(h.msg.docRef.name)} at v${Number(h.msg.docRef.version)} - you approve that version; <a href="docs/view?name=${encodeURIComponent(h.msg.docRef.name)}&v=${Number(h.msg.docRef.version)}" target="_blank">read it</a></dd>` : ''}
@@ -193,7 +193,7 @@ function teamsPage({ list, user, agents, roles, error = '', done = '', form = {}
       <span class="job"><label for="${id}">What ${e(title)} does in this team (optional)</label><input id="${id}" name="j:${e(v)}" maxlength="200" autocomplete="off" value="${e(jobs[k])}"></span></div>`; };
     const groups = [...new Set(agents.map((a) => a.group))].sort(), known = new Set([...agents.map((a) => a.addr), ...roles.map((r) => r.role)].map((v) => v.toLowerCase()));
     const away = [...new Set([f.lead, ...(f.members || [])].filter((v) => v && !known.has(String(v).toLowerCase())))];
-    const holders = (r) => agents.filter((a) => a.role === r).map((a) => a.name), roleOn = roles.some((r) => lead === r.role || mem.has(r.role));
+    const holders = (r) => agents.filter((a) => a.role === r).map((a) => a.addr), roleOn = roles.some((r) => lead === r.role || mem.has(r.role));
     return `<form method="POST" action="teams">${t ? `<input type="hidden" name="id" value="${e(t.id)}">` : ''}
   <div class="two"><div><label for="n${n}">Team name</label><input id="n${n}" name="name" maxlength="60" required autocomplete="off" value="${e(f.name)}"></div>
   <div><label for="s${n}">Find an agent</label><input id="s${n}" type="search" class="find" autocomplete="off" placeholder="Name, machine or role"></div></div>
@@ -202,6 +202,7 @@ function teamsPage({ list, user, agents, roles, error = '', done = '', form = {}
   ${groups.map((g) => `<h3>${e(g)}</h3>${agents.filter((a) => a.group === g).sort((a, b) => !!b.role - !!a.role || b.named - a.named || a.name.localeCompare(b.name)).map((a) => row(a.addr, a.name, [a.role || 'no role', a.kind === 'codex' ? 'Codex' : '', STATUS[a.status] || '', a.named ? '' : 'unnamed, so its name can change'].filter(Boolean).join(', '))).join('')}`).join('')}
   <details ${roleOn ? 'open' : ''}><summary>Or pick a role, meaning whichever agent holds it</summary>${roles.slice().sort((a, b) => a.role.localeCompare(b.role)).map((r) => row(r.role, r.role, holders(r.role).length ? `now: ${holders(r.role).slice(0, 4).join(', ')}${holders(r.role).length > 4 ? ` and ${holders(r.role).length - 4} more` : ''}` : 'nobody holds it right now')).join('')}</details></div>
   <label for="a${n}">What the team is for (optional). Every agent in it is sent this</label><textarea id="a${n}" name="about" maxlength="1500">${e(f.about)}</textarea>
+  <input type="hidden" name="seen" value="${e(roles.flatMap((r) => agents.filter((a) => a.role === r.role).slice(0, 4)).map((a) => a.uuid).filter(Boolean).join(' '))}">
   ${pw(`p${n}`)}${error && f === form ? `<div class="err" role="alert">${e(error)}</div>` : ''}<div class="row"><button class="yes" name="action" value="save">${t ? 'Save changes' : 'Add team'}</button></div></form>`;
   };
   const mine = (t) => error && form.id === t.id, say = (t, v) => `${e(v)}${t.jobs[v] ? ` <span class="dim">(${e(t.jobs[v])})</span>` : ''}`;
@@ -214,6 +215,7 @@ ${done ? `<div class="card" role="status">${e(done)}</div>` : ''}
 ${list.map((t, i) => `<div class="card"><h2>${e(t.name)}</h2>
   <p>Leader: ${say(t, t.lead)}<br>Members: ${t.members.map((m) => say(t, m)).join(', ')}${t.waiting ? `<br>${t.waiting} waiting for the leader` : ''}</p>${t.about ? `<pre>${e(t.about)}</pre>` : ''}
   ${!t.online ? '<p class="err">The leader is not online, so finished work waits until it is. You can decide on it from the board.</p>' : t.old ? '<p class="err">The leader’s machine needs claude-mesh update before it can sign off work.</p>' : ''}
+  ${(t.asking || []).map((a, k) => `<form method="POST" action="teams"><p class="err" role="alert">${e(a.name)} says it holds the role ${e(t.lead)}, which leads this team. It cannot act as leader until you confirm it.</p><input type="hidden" name="id" value="${e(t.id)}"><input type="hidden" name="uuid" value="${e(a.uuid)}">${pw(`c${i}-${k}`)}<div class="row"><button class="yes" name="action" value="leader">Let it lead</button></div></form>`).join('')}
   <details ${mine(t) && form.action !== 'remove' ? 'open' : ''}><summary>Change this team</summary>${picker(t, i + 1)}</details>
   <details ${mine(t) && form.action === 'remove' ? 'open' : ''}><summary>Remove this team</summary><form method="POST" action="teams"><input type="hidden" name="id" value="${e(t.id)}"><p class="dim">Its finished work comes to you again.</p>${pw(`r${i}`)}${mine(t) && form.action === 'remove' ? `<div class="err" role="alert">${e(error)}</div>` : ''}<div class="row"><button class="no" name="action" value="remove">Remove team</button></div></form></details></div>`).join('')}
 <details class="card" ${(error && !form.id) || !list.length ? 'open' : ''}><summary>Add a team</summary>${picker(null, 0)}</details>
@@ -245,6 +247,20 @@ ${list.map((f) => `<form class="card" method="POST" action="feeds"><h2>${escHtml
   <p><label class="tick"><input type="checkbox" name="existing" ${form.existing ? 'checked' : ''}> Include issues that are already open</label><label class="tick"><input type="checkbox" name="ask" ${form.label && !form.ask ? '' : 'checked'}> Let me check each one before an agent sees it</label></p>
   ${pw('p')}<div class="row"><button class="yes" name="action" value="add">Add feed</button></div></form></details>
 ${error ? `<div class="card err" role="alert">${escHtml(error)}</div>` : ''}`);
+}
+
+/** Machines: whose key is whose, and what to do when one changes. */
+function machinesPage({ list, old, user, error = '', done = '' }) {
+  const e = escHtml, pw = (id) => `<input type="text" name="username" value="${e(user)}" autocomplete="username" hidden><label for="${id}">Your password (${e(user)})</label><input id="${id}" name="password" type="password" autocomplete="current-password" required>`;
+  return shell('Machines', `<div class="top"><h1>Machines</h1></div>
+<p class="dim">Each machine signs what it sends with its own key, so an agent on one cannot pose as an agent on another. The mesh remembers the first key it sees.</p>
+${done ? `<div class="card" role="status">${e(done)}</div>` : ''}${error ? `<div class="card err" role="alert">${e(error)}</div>` : ''}
+${old.length ? `<div class="card"><h2>Not verified yet</h2><p>${old.map(e).join(', ')}</p><p class="dim">Run claude-mesh update on ${old.length === 1 ? 'it' : 'each'}. Until then its agents can send messages, marked as not verified, but cannot lead a team.</p></div>` : ''}
+${list.map((m, i) => `<div class="card"><h2>${e(m.name)}</h2><p class="dim">${m.agents} agent${m.agents === 1 ? '' : 's'} online. Known ${agoText(m.since)}, last heard ${agoText(m.seen)}. Key ${e(m.print)}</p>
+  ${m.waiting.length ? `<p class="err" role="alert">${m.waiting.length === 1 ? 'A different key' : `${m.waiting.length} different keys`} turned up and ${m.waiting.length === 1 ? 'is' : 'are'} being refused.</p><p>Accept one only if you have just reinstalled ${e(m.name)} or cleared its mesh settings, and it matches what <b>claude-mesh fingerprint</b> prints there. Otherwise something is posing as it.</p>
+  ${m.waiting.map((w, k) => `<form method="POST" action="machines"><h3>${e(w.print)}</h3><p class="dim">First seen ${agoText(w.at)}</p><input type="hidden" name="name" value="${e(m.name)}"><input type="hidden" name="print" value="${e(w.print)}">${pw(`a${i}-${k}`)}<div class="row"><button class="yes" name="action" value="accept">Accept this key</button>${k ? '' : '<button class="no" name="action" value="refuse">Refuse all</button>'}</div></form>`).join('')}` : ''}
+  <details><summary>Accept a key by typing it</summary><form method="POST" action="machines"><p class="dim">After reinstalling ${e(m.name)}: type what <b>claude-mesh fingerprint</b> prints there.</p><input type="hidden" name="name" value="${e(m.name)}"><label for="t${i}">Key</label><input id="t${i}" name="print" maxlength="20" autocomplete="off" required>${pw(`q${i}`)}<div class="row"><button class="yes" name="action" value="accept">Accept this key</button></div></form></details>
+  <details><summary>Forget this machine</summary><form method="POST" action="machines"><p class="dim">For a machine you no longer use, or one going back to an older claude-mesh. The next key it shows will be believed.</p><input type="hidden" name="name" value="${e(m.name)}">${pw(`f${i}`)}<div class="row"><button class="no" name="action" value="forget">Forget it</button></div></form></details></div>`).join('') || '<div class="card">No machine has shown its key yet.</div>'}`);
 }
 
 function phonesPage({ list, user, on, code = '', link = '', error = '', done = '' }) {
@@ -503,4 +519,4 @@ ${list.map((g) => `<tr><td>${escHtml(g.label)} <span class="dim">(${escHtml(g.id
 </div></body></html>`;
 }
 
-module.exports = { page, loginPage, approvePage, guestsPage, boardPage, teamsPage, feedsPage, phonesPage, pinPage };
+module.exports = { page, loginPage, approvePage, guestsPage, boardPage, teamsPage, feedsPage, phonesPage, machinesPage, pinPage };
