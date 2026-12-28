@@ -313,9 +313,11 @@ for your password every time, and allows it once only.
 
 #### Phones
 
-The **Phones** page pairs the phone app. It has its own port (`MESH_APP_PORT`, off unless set), which answers paired
+Run `claude-mesh pairphone` in your own terminal, type your office password, and scan the QR code with the phone's
+camera. The **Phones** page does the same. Agents cannot: the machine token alone is refused. The app has its own port (`MESH_APP_PORT`, off unless set), which answers paired
 phones and nothing else. Every call is encrypted between the phone and the registry. Allowing, answering and writing
-each need a Face ID signature; a plain "deny" does not. Alerts say which agent needs you, not why, and need
+each need a Face ID signature; a plain "deny" does not. The QR code needs
+`MESH_APP_HOST` (the app's host name). Alerts say which agent needs you, not why, and need
 `MESH_APNS_KEY` (the `.p8` file, base64), `MESH_APNS_KEY_ID` and `MESH_APNS_TEAM_ID`. The app's side is in
 [docs/app-contract.md](docs/app-contract.md). Remove a lost phone on the same page: it is out at once.
 

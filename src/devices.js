@@ -25,6 +25,7 @@ function createDevices(file) {
   let db = { v: 1, registry: randomBytes(8).toString('hex'), devices: [] };
   try { const d = JSON.parse(fs.readFileSync(file, 'utf8')); if (d?.registry && Array.isArray(d.devices)) db = d; } catch (e) { if (e.code !== 'ENOENT') throw new Error(`${file} is unreadable: ${e.message}`); }
   const save = () => { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file + '.tmp', JSON.stringify(db), { mode: 0o600 }); fs.renameSync(file + '.tmp', file); };
+  let last = null;                    // {watch, name}: the code used most recently
   let code = null;                    // {hash, expires, tries, by}: one at a time
   const nonces = new Map();           // "device:nonce" -> when it can be forgotten
   const acts = new Map();             // nonce -> {device, bytes, action, target, body, expires}
@@ -35,8 +36,13 @@ function createDevices(file) {
   return {
     registry: () => db.registry,
     list: () => db.devices.map(({ secret, key, push, ...d }) => ({ ...d, push: !!push })),
+    /** What the QR code holds: iPhone's own camera opens the app with it. Null unless the registry knows the app's address. */
+    link(c) { const host = String(process.env.MESH_APP_HOST || ''); return /^[a-z0-9.-]{3,60}$/.test(host) ? `claudemesh://pair?host=${host}&code=${c.replace('-', '')}` : null; },
+    /** Has the code `made` returned been used? {paired: name}, {open: true} or {over: true}. */
+    outcome(w) { const used = last && last.watch === w ? last.name : null; return used ? { paired: used } : code && code.watch === w && code.expires > Date.now() ? { open: true } : { over: true }; },
+    watching: () => code?.watch,
     /** A new code replaces any earlier one. */
-    code(by) { const c = Array.from({ length: 10 }, () => LETTERS[randomInt(LETTERS.length)]).join(''); code = { hash: sha(c), expires: Date.now() + CODE_MS, tries: 0, by }; return `${c.slice(0, 5)}-${c.slice(5)}`; },
+    code(by) { const c = Array.from({ length: 10 }, () => LETTERS[randomInt(LETTERS.length)]).join(''); code = { hash: sha(c), expires: Date.now() + CODE_MS, tries: 0, by, watch: randomBytes(12).toString('hex') }; return `${c.slice(0, 5)}-${c.slice(5)}`; },
     revoke(id) { const d = byId(id); if (!d) return null; db.devices = db.devices.filter((x) => x !== d); for (const [k, a] of acts) if (a.device === id) acts.delete(k); save(); return d; },
 
     pair(d) {
@@ -50,7 +56,7 @@ function createDevices(file) {
       // The phone shows it holds the private half before anything is stored.
       if (!checkSig(pub, `claude-mesh-pair-v1\ncode:${typed}\nkey:${sha(Buffer.from(d.key, 'base64'))}`, d.signature)) return fail(400, 'bad signature');
       const dev = { id: randomBytes(8).toString('hex'), name: String(d.name || 'Phone').replace(/[\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, 60) || 'Phone', platform: d.platform === 'android' ? 'android' : 'ios', user: code.by, key: d.key, secret: randomBytes(32).toString('base64'), created: Date.now(), seen: Date.now() };
-      code = null; db.devices.push(dev); save();
+      last = { watch: code.watch, name: dev.name }; code = null; db.devices.push(dev); save();
       return { device: dev.id, secret: dev.secret, registry: db.registry, now: Date.now(), name: dev.name, user: dev.user };
     },
 

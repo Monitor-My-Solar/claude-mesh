@@ -6,6 +6,7 @@
  * dependencies: it exists to answer "who is online and what is out of date"
  * at a glance, which is otherwise an ssh-and-compare-checksums job.
  */
+const qr = require('./qr.js');
 const SHELL_CSS = `
   :root{--bg:#0f1115;--card:#171a21;--line:#252a34;--fg:#e6e8ec;--dim:#8b93a3;
         --ok:#3fb950;--warn:#d29922;--bad:#f85149;--acc:#58a6ff;color-scheme:dark}
@@ -246,13 +247,13 @@ ${list.map((f) => `<form class="card" method="POST" action="feeds"><h2>${escHtml
 ${error ? `<div class="card err" role="alert">${escHtml(error)}</div>` : ''}`);
 }
 
-function phonesPage({ list, user, on, code = '', error = '', done = '' }) {
+function phonesPage({ list, user, on, code = '', link = '', error = '', done = '' }) {
   const pw = (id) => `<label for="${id}">Your password (${escHtml(user)})</label><input id="${id}" name="password" type="password" autocomplete="current-password" required>`;
   return shell('Phones', `<div class="top"><h1>Phones</h1></div>
 <p class="dim">A paired phone can read your agents' chats. To allow a command, answer or write to an agent, it asks for Face ID each time.</p>
 ${on ? '' : '<div class="card err">The entrance for the app is not switched on, so a phone cannot pair yet.</div>'}
 ${done ? `<div class="card" role="status">${escHtml(done)}</div>` : ''}${error ? `<div class="card err" role="alert">${escHtml(error)}</div>` : ''}
-${code ? `<div class="card"><h2>Type this code into the app</h2><pre>${escHtml(code)}</pre><p class="dim">It works once, for 10 minutes, and only on your home network.</p></div>` : ''}
+${code ? `<div class="card"><h2>${link ? 'Scan this with your iPhone\'s camera' : 'Type this code into the app'}</h2>${link ? `${qr.svg(link)}<p>Or type this into the app:</p>` : ''}<pre>${escHtml(code)}</pre><p class="dim">It works once, for 10 minutes, and only on your home network.</p></div>` : ''}
 ${list.map((d) => `<form class="card" method="POST" action="phones"><h2>${escHtml(d.name)}</h2><input type="hidden" name="id" value="${escHtml(d.id)}">
   <p class="dim">${d.platform === 'android' ? 'Android' : 'iPhone'}, paired by ${escHtml(d.user)} ${agoText(d.created)}, last used ${agoText(d.seen)}. Alerts ${d.push ? 'on' : 'off'}.</p>
   <details><summary>Lost it, or finished with it?</summary>${pw(`p${escHtml(d.id)}`)}<div class="row"><button class="no" name="action" value="remove">Remove this phone</button></div></details></form>`).join('') || '<div class="card">No phone is paired.</div>'}

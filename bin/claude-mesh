@@ -161,6 +161,8 @@ const HELP = `claude-mesh — LAN inter-agent messaging for Claude Code
                                                  (see: claude-mesh help files)
   claude-mesh pins | pin add|claim|submit ...    the pin board: work for agents, reviewed by
                                                  the user (see: claude-mesh help pins)
+  claude-mesh pairphone                          pair the phone app: shows a QR code. For your user,
+                                                 not agents: it asks for the office password
   claude-mesh local                              live sessions on this machine
   claude-mesh send --to [GROUP/]NAME --body TEXT [--group G] [--intent ...] [--re ID] [--now]
        --now                     ask the receiver to surface it immediately
@@ -1043,6 +1045,30 @@ async function main() {
       process.exit(1);
     }
     console.error(`unknown doc command '${sub}'\n`); console.log(DOCS_HELP); process.exit(1);
+  }
+
+  if (cmd === 'pairphone') {
+    if (!process.stdin.isTTY || !process.stdout.isTTY) { console.error('claude-mesh pairphone is for your user: they run it in their own terminal, because it asks for their office password.'); process.exit(1); }
+    const readline = require('readline');
+    const ask = (label, hide) => new Promise((resolve) => {
+      const rl = readline.createInterface({ input: process.stdin, output: process.stdout, terminal: true, historySize: 0 });
+      rl.on('SIGINT', () => { process.stdout.write('\n'); process.exit(130); });
+      rl.question(label, (v) => { rl.close(); if (hide) process.stdout.write('\n'); resolve(v); });
+      if (hide) rl._writeToOutput = () => {};
+    });
+    const post = (p, d) => api(p, conf, { method: 'POST', body: JSON.stringify(d) });
+    try {
+      const username = await ask('Office name: '), password = await ask('Office password: ', true);
+      const r = await post('/pairphone', { username, password });
+      if (r.link) console.log(`\n${require('../src/qr.js').terminal(r.link)}\n\nPoint your phone's camera at this, on your home network. Or type this into the app: ${r.code}`);
+      else console.log(`\nType this into the app, on your home network: ${r.code}`);
+      console.log('It works once, for 10 minutes. Waiting for the phone... (Ctrl+C to stop waiting)');
+      for (;;) {
+        await new Promise((z) => setTimeout(z, 2000)); const o = await post('/pairphone/wait', { watch: r.watch }).catch(() => ({ open: true }));
+        if (o.paired) { console.log(`Paired: ${o.paired}`); return; }
+        if (!o.open) { console.log('That code is no longer good. Run claude-mesh pairphone again for a new one.'); process.exit(1); }
+      }
+    } catch (e) { console.error(e.message); process.exit(1); }
   }
 
   if (cmd === 'file' || cmd === 'files') {

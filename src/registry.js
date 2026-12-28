@@ -678,7 +678,7 @@ function createRegistry({ token = process.env.MESH_TOKEN || '', allowInsecure = 
       if (pwLocked(`u:${who.username}`)) return view({ error: 'Too many wrong passwords. Locked for 15 minutes.' });
       if (!users.authenticate(who.username, form.password)) { pwFail(`u:${who.username}`); return view({ error: 'Wrong password. Nothing was changed.' }); }
       if (form.action === 'remove') { const d = devices.revoke(String(form.id || '')); if (d) console.log(`phone ${d.id} REMOVED by ${who.username}`); return view({ done: d ? `${d.name} can no longer reach the mesh.` : '' }); }
-      if (form.action === 'code') { console.log(`phone code made by ${who.username}`); return view({ code: devices.code(who.username) }); }
+      if (form.action === 'code') { console.log(`phone code made by ${who.username}`); const c = devices.code(who.username); return view({ code: c, link: devices.link(c) }); }
       return view();
     }
 
@@ -811,6 +811,20 @@ function createRegistry({ token = process.env.MESH_TOKEN || '', allowInsecure = 
       const r = path0 === '/chat/prompt' ? chat.prompt(d) : path0 === '/chat/poll' ? await chat.poll(String(d.id || ''), CHAT_WAIT_MS, gone) : path0 === '/chat/close' ? chat.close(String(d.id || ''))
         : path0 === '/chat/result' ? chat.result(String(d.id || ''), d.result) : { status: 404, error: 'not found' };
       return res.destroyed ? undefined : reply(r.error ? r.status : 200, r);
+    }
+
+    // --- `claude-mesh pairphone`. The token is not enough: agents have that. It takes the office password.
+    if (path0 === '/pairphone' || path0 === '/pairphone/wait') {
+      if (!safeEqual(req.headers['x-mesh-token'], token)) return reply(403, { error: 'not with this key' });
+      if (req.method !== 'POST') return reply(405, { error: 'method not allowed' });
+      const chunks = []; let size = 0; for await (const c of req) { size += c.length; if (size > 4000) { reply(413, { error: 'too large' }); return req.destroy(); } chunks.push(c); }
+      let d; try { d = JSON.parse(Buffer.concat(chunks).toString('utf8')) || {}; } catch { return reply(400, { error: 'bad json' }); }
+      if (path0 === '/pairphone/wait') return reply(200, devices.outcome(String(d.watch || '')));
+      if (!server.appServer.listening) return reply(409, { error: 'the entrance for the phone app is not switched on' });
+      const name = String(d.username || '').trim().toLowerCase();
+      if (pwLocked(`u:${name}`)) return reply(429, { error: 'too many wrong passwords. Locked for 15 minutes' });
+      const u = users.authenticate(name, d.password); if (!u) { pwFail(`u:${name}`); return reply(403, { error: 'wrong name or password' }); }
+      const c = devices.code(u.username); console.log(`phone code made by ${u.username}, from a terminal`); return reply(200, { code: c, link: devices.link(c), watch: devices.watching() });
     }
 
     // --- files, sent agent to agent. Raw bytes, so ahead of the JSON reader.

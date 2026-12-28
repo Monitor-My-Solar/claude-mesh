@@ -3,7 +3,7 @@
 const os = require('os'), fs = require('fs'), path = require('path'), crypto = require('crypto');
 const { test, run, assert, sleep } = require('./helpers.js');
 const TOKEN = 'test-token-0123456789', PW = 'correct horse 1', tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'mesh-app-')), SECRET = 'SENTINEL-9c1d';
-Object.assign(process.env, { MESH_STATE: path.join(tmp, 'state.json'), MESH_USERS: path.join(tmp, 'users.json'), MESH_GUESTS: path.join(tmp, 'guests.json'), MESH_DEVICES: path.join(tmp, 'devices.json'), MESH_TOKEN: TOKEN, MESH_CHAT_JOB_MS: '700', MESH_APP_ACT_MS: '700', MESH_CHAT_WAIT_MS: '400' });
+Object.assign(process.env, { MESH_STATE: path.join(tmp, 'state.json'), MESH_USERS: path.join(tmp, 'users.json'), MESH_GUESTS: path.join(tmp, 'guests.json'), MESH_DEVICES: path.join(tmp, 'devices.json'), MESH_TOKEN: TOKEN, MESH_CHAT_JOB_MS: '700', MESH_APP_ACT_MS: '700', MESH_CHAT_WAIT_MS: '400', MESH_APP_HOST: 'mesh-app.example.dev' });
 const { key: GUEST } = require('../src/guests.js').createGuests(process.env.MESH_GUESTS).create({ label: 'Dan', target: 'fw', docs: 'us', by: 'test' });
 const logged = []; for (const k of ['log', 'error']) { const f = console[k]; console[k] = (...a) => { logged.push(a.join(' ')); f(...a); }; }
 const APPLE = crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' }), alerts = []; let verdict = [200, ''];
@@ -55,6 +55,16 @@ test('a code works once and dies after five wrong tries', async () => {
   code = await newCode(); for (let i = 0; i < 5; i++) assert.strictEqual((await phone().pair('AAAAA-AAAAA')).status, 403); assert.strictEqual((await phone().pair(code)).status, 403, 'burnt');
   B = phone(); assert.strictEqual((await B.pair(await newCode())).status, 200);
   assert.strictEqual(fs.statSync(process.env.MESH_DEVICES).mode & 0o777, 0o600); const page = (await (await fetch(`${base}/phones`, { headers: { Cookie: cookie } })).text()); assert.ok(!page.includes(A.cred.secret) && page.includes('Zak&#39;s iPhone'));
+});
+
+test('pairing from a terminal takes the office password, not just the machine token', async () => {
+  const go = (d, h = { 'X-Mesh-Token': TOKEN }, p = '') => post(`${base}/pairphone${p}`, d, h).then((r) => ({ status: r.status, ...JSON.parse(r.raw) }));
+  for (const d of [{}, { username: 'zak' }, { username: 'nobody', password: 'nope' }, { username: ['nobody'], password: { a: 1 } }]) assert.strictEqual((await go(d)).status, 403);
+  const good = { username: 'zak', password: PW }; assert.strictEqual((await go(good, { 'X-Mesh-Token': GUEST })).status, 403); assert.ok([401, 403].includes((await go(good, {})).status)); assert.strictEqual((await fetch(`${app}/pairphone`, { method: 'POST' })).status, 404);
+  const r = await go(good); assert.strictEqual(r.link, `claudemesh://pair?host=mesh-app.example.dev&code=${r.code.replace('-', '')}`); assert.deepStrictEqual(await go({ watch: r.watch }, undefined, '/wait'), { status: 200, open: true }); assert.ok((await go({ watch: 'x' }, undefined, '/wait')).over);
+  const p = phone(); assert.strictEqual((await p.pair(r.code)).status, 200); assert.strictEqual((await go({ watch: r.watch }, undefined, '/wait')).paired, "Zak's iPhone"); await p.call('unpair');
+  const cli = require('child_process').spawnSync(process.execPath, [path.join(__dirname, '../bin/claude-mesh'), 'pairphone'], { env: { ...process.env, MESH_REGISTRY: base, HOME: tmp, MESH_CONFIG_DIR: path.join(tmp, 'cfg') }, input: `zak\n${PW}\n`, encoding: 'utf8' }); assert.strictEqual(cli.status, 1); assert.match(cli.stderr, /for your user/);
+  assert.match((await phones({ action: 'code', password: PW })).text, /<svg/);
 });
 
 test('the entrance knows nothing but the app, and no other key opens it', async () => {

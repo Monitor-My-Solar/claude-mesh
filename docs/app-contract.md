@@ -13,7 +13,9 @@ There is no second public key. A plain Deny is an ordinary encrypted call, so it
 
 ## Pairing: `pair`, plain JSON, home network only
 
-The user makes a code on the Phones page (10 characters, 10 minutes, one use, dead after 5 wrong tries).
+The user makes a code with `claude-mesh pairphone` or on the Phones page (10 characters, 10 minutes, one use, dead after 5 wrong tries).
+
+Both also show a QR code for the phone's own camera: `claudemesh://pair?host=<host>&code=<10 characters>`. The app registers the `claudemesh` scheme. Show the host and ask before pairing: anyone can print a QR code. Accept only a plain host name, always use HTTPS, and say so if the phone is already paired. Typing the code stays as the fallback.
 
     {code, name, platform: "ios"|"android", key, signature}
 
