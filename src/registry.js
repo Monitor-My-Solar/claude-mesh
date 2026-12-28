@@ -20,6 +20,11 @@ const G = require('./guests.js');
 const { createPins } = require('./pins.js');
 const { createFeeds } = require('./feeds.js');
 const { createOffice } = require('./office.js');
+const { createChat } = require('./chat.js');
+const { createDevices } = require('./devices.js');
+const { createApp } = require('./app.js');
+const { createPush } = require('./push.js');
+const CHAT_WAIT_MS = Number(process.env.MESH_CHAT_WAIT_MS || 25_000);
 const { createFiles, size: fileSize } = require('./files.js');
 const { atLeast } = require('./version.js');
 const { stamp } = require('./time.js');
@@ -57,7 +62,7 @@ const oneLine = (v, max) => String(v ?? '').replace(/[\u0000-\u001f\u007f-\u009f
 /** Only ever redirect after login to one of our own pages. */
 function safeNext(v) {
   const s = String(v || '');
-  return /^(approve\?id=[A-Za-z0-9-]{1,40}|board|feeds|teams|office\/|pin\?id=P\d{1,9})$/.test(s) ? s : '';
+  return /^(approve\?id=[A-Za-z0-9-]{1,40}|board|feeds|teams|phones|office\/|pin\?id=P\d{1,9})$/.test(s) ? s : '';
 }
 
 /** A subscription pattern: a doc name, a folder prefix ("mms/"), or "*". */
@@ -95,7 +100,9 @@ function resolveTarget(peers, to, toGroup, roles) {
   // every sender on such a machine resolves to nobody and its recipients are
   // told it cannot receive replies.
   const sameGroup = (a, b) => String(a || '').toLowerCase() === String(b || '').toLowerCase();
-  const byGroupName = (g, n) => all.filter((p) => sameGroup(p.group, g) && (p.name === n || p.name.endsWith(`/${n}`)));
+  // Names are registered in lower case; people type them as they see them.
+  const isName = (p, n) => { const a = p.name.toLowerCase(), b = String(n).toLowerCase(); return a === b || a.endsWith(`/${b}`); };
+  const byGroupName = (g, n) => all.filter((p) => sameGroup(p.group, g) && isName(p, n));
 
   if (to.includes('/')) {
     const [g, ...restParts] = to.split('/');
@@ -106,7 +113,7 @@ function resolveTarget(peers, to, toGroup, roles) {
   }
 
   const pool = toGroup ? all.filter((p) => sameGroup(p.group, toGroup)) : all;
-  const hits = pool.filter((p) => p.name === to || p.name.endsWith(`/${to}`));
+  const hits = pool.filter((p) => isName(p, to));
   if (hits.length === 1) return { name: hits[0].name };
   if (hits.length > 1) return { error: `ambiguous '${to}' - qualify it as group/name`, candidates: hits.map((p) => p.name) };
 
@@ -463,7 +470,23 @@ function createRegistry({ token = process.env.MESH_TOKEN || '', allowInsecure = 
     }
   }
 
+  const push = createPush();
+  const chat = createChat({ peers, onPrompt: ({ id, kind, addr }) => {
+    if (!push.on() || !devices.alerts().length) return;
+    // Give someone sitting at the terminal the chance to answer it there first.
+    setTimeout(async () => {
+      const p = chat.get(id); if (!p || p.answer) return;
+      for (const d of devices.alerts()) {
+        const r = await push.send(d.push, { title: `${addr.split('/').slice(1).join('/')} needs you`, category: `MESH_${kind.toUpperCase()}`, prompt: id, agent: addr });
+        if (r.gone) devices.dropPush(d.id, d.push.token); if (r.status !== 200) console.error(`[registry] alert to phone ${d.id} failed: ${r.status} ${r.reason}`);
+      }
+    }, PUSH_WAIT_MS).unref();
+  } });
+  const unlocked = new Map();   // browser session -> until when its password counts for chats
+  const UNLOCK_MS = Number(process.env.MESH_CHAT_UNLOCK_MS || 15 * 60_000), PUSH_WAIT_MS = Number(process.env.MESH_PUSH_WAIT_MS || 20_000);
+  const devices = createDevices(process.env.MESH_DEVICES || path.join(path.dirname(STATE_FILE), 'devices.json'));
   const office = createOffice({
+    asks: () => chat.waiting(),
     peers: () => { prune(); return [...peers.values()]; }, held: () => [...held.values()], roles: () => [...roles.values()],
     pins: () => pins.list().map((p) => pins.view(p)), activity: () => activity, docs: () => docs.list(), doc: (name) => docs.get(name),
     queue: () => [...bank.values()].flat().length + inflight.size, signedIn: (sid) => !!sess.get(sid),
@@ -480,7 +503,7 @@ function createRegistry({ token = process.env.MESH_TOKEN || '', allowInsecure = 
       // Log every request: without this a client that never arrives and a client
       // that is rejected look identical from the server side.
       const who = req.headers['x-forwarded-for'] || req.socket.remoteAddress || '?';
-      if (!(code === 200 && /^\/(inbox|activity|queue)\b/.test(req.url)))
+      if (!(code === 200 && /^\/(inbox|activity|queue|chat|office\/chat)\b/.test(req.url)))
         console.log(`${code} ${req.method} ${req.url.split('?')[0]} from ${who}${guest ? ` guest:${guest.id}` : ''}${pub ? ' [guest port]' : ''} (${Date.now() - started}ms)`);
     };
     const presented = String(req.headers['x-mesh-token'] || '');
@@ -645,6 +668,20 @@ function createRegistry({ token = process.env.MESH_TOKEN || '', allowInsecure = 
       return view({ done: `${r.team.name} is set up. Its agents are being told now.` });
     }
 
+    // --- phones: signed-in browser only, password for every change ----------
+    if (!guest && path0 === '/phones') {
+      if (!who) return redirect('login?next=phones');
+      const view = (extra = {}) => html(200, ui.phonesPage({ list: devices.list(), user: who.username, on: server.appServer.listening, ...extra }));
+      if (req.method === 'GET') return view();
+      if (req.method !== 'POST') return html(405, 'method not allowed');
+      const form = await readForm();
+      if (pwLocked(`u:${who.username}`)) return view({ error: 'Too many wrong passwords. Locked for 15 minutes.' });
+      if (!users.authenticate(who.username, form.password)) { pwFail(`u:${who.username}`); return view({ error: 'Wrong password. Nothing was changed.' }); }
+      if (form.action === 'remove') { const d = devices.revoke(String(form.id || '')); if (d) console.log(`phone ${d.id} REMOVED by ${who.username}`); return view({ done: d ? `${d.name} can no longer reach the mesh.` : '' }); }
+      if (form.action === 'code') { console.log(`phone code made by ${who.username}`); return view({ code: devices.code(who.username) }); }
+      return view();
+    }
+
     // --- feeds: signed-in browser only, password for every change ----------
     if (!guest && path0 === '/feeds') {
       if (!who) return redirect('login?next=feeds');
@@ -660,6 +697,36 @@ function createRegistry({ token = process.env.MESH_TOKEN || '', allowInsecure = 
       if (r.error) return view({ error: r.error, form });
       console.log(`feed ${r.feed.id} CREATED by ${who.username} -> ${r.feed.to}`);
       return view({ done: `${r.feed.label} is on.`, key: r.key, base: `${secure ? 'https' : 'http'}://${String(req.headers.host || '').replace(/[^\w.:-]/g, '')}` });
+    }
+
+    // --- chats: a signed-in browser that has also given its password, never a token.
+    // Reading, writing and answering a question need it every 15 minutes; allowing a command, every time.
+    if (!guest && path0.startsWith('/office/chat/')) {
+      if (!who) return reply(401, { error: 'signed out' });
+      // Another site cannot set this header, so it cannot act through a signed-in browser.
+      if (req.method !== 'POST' || req.headers['x-mesh-office'] !== '1') return reply(405, { error: 'not allowed' });
+      const chunks = []; let size = 0;
+      for await (const c of req) { size += c.length; if (size > 60_000) { reply(413, { error: 'too long' }); return req.destroy(); } chunks.push(c); }
+      let d; try { d = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}'); } catch { return reply(400, { error: 'bad json' }); }
+      const sid = cookies.mesh_sid, op = path0.slice('/office/chat/'.length);
+      const wrong = () => {
+        if (pwLocked(`u:${who.username}`)) return { status: 429, error: 'Too many wrong passwords. Locked for 15 minutes.' };
+        if (users.authenticate(who.username, d.password)) return null;
+        pwFail(`u:${who.username}`); return { status: 403, error: 'Wrong password.' };
+      };
+      for (const [k, t] of unlocked) if (t < Date.now()) unlocked.delete(k);
+      if (op === 'unlock') { const no = wrong(); if (no) return reply(no.status, { error: no.error }); unlocked.set(sid, Date.now() + UNLOCK_MS); return reply(200, { ok: true }); }
+      if (!unlocked.has(sid)) return reply(423, { error: 'Enter your password to open chats.' });
+      const out = (r) => reply(r.error ? r.status || 500 : 200, r.error ? { error: r.error } : r);
+      if (op === 'open') { const r = await chat.page(d.who, d); return out(r.error ? r : { ...r, prompts: chat.prompts(d.who), status: chat.status(d.who) }); }
+      if (op === 'prompts') return out({ prompts: chat.prompts(d.who), status: chat.status(d.who) });
+      if (op === 'say') { const r = await chat.say(d.who, d.text, who.username); if (!r.error) console.log(`chat: ${who.username} wrote to ${oneLine(d.who, 120)}`); return out(r); }
+      if (op === 'answer') {
+        if (d.decision === 'allow') { const no = wrong(); if (no) return reply(no.status, { error: no.error }); }
+        const r = chat.answer(String(d.id || ''), d); if (!r.error) console.log(`chat: ${who.username} chose ${d.decision} for a ${oneLine(r.tool, 60)} prompt`);
+        return out(r);
+      }
+      return reply(404, { error: 'not found' });
     }
 
     // --- the office: a live view for a signed-in browser, never a token -----
@@ -730,6 +797,21 @@ function createRegistry({ token = process.env.MESH_TOKEN || '', allowInsecure = 
     const q = url.searchParams;
     if (guest && !GUEST_ROUTES.has(`${req.method} ${url.pathname}`))
       return reply(403, { error: 'not available to guest keys' });
+
+    // --- chats, the machines' half: raise a question, wait for its answer, hand over a page.
+    // The mesh token gets no further: reading, answering and writing are the person's half above.
+    if (path0.startsWith('/chat/')) {
+      if (!safeEqual(req.headers['x-mesh-token'], token)) return reply(403, { error: 'for machines only' });
+      const gone = (f) => res.on('close', f);
+      if (req.method === 'GET' && path0 === '/chat/jobs') { const jobs = await chat.jobs(q.get('relay'), CHAT_WAIT_MS, gone); return res.destroyed ? undefined : reply(200, { jobs }); }
+      if (req.method !== 'POST') return reply(405, { error: 'method not allowed' });
+      const chunks = []; let size = 0;
+      for await (const c of req) { size += c.length; if (size > 1_500_000) { reply(413, { error: 'too large' }); return req.destroy(); } chunks.push(c); }
+      let d; try { d = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { return reply(400, { error: 'bad json' }); }
+      const r = path0 === '/chat/prompt' ? chat.prompt(d) : path0 === '/chat/poll' ? await chat.poll(String(d.id || ''), CHAT_WAIT_MS, gone) : path0 === '/chat/close' ? chat.close(String(d.id || ''))
+        : path0 === '/chat/result' ? chat.result(String(d.id || ''), d.result) : { status: 404, error: 'not found' };
+      return res.destroyed ? undefined : reply(r.error ? r.status : 200, r);
+    }
 
     // --- files, sent agent to agent. Raw bytes, so ahead of the JSON reader.
     // Ids travel in a header: never in a URL, a log or the activity list.
@@ -1305,9 +1387,18 @@ function createRegistry({ token = process.env.MESH_TOKEN || '', allowInsecure = 
     return reply(405, { error: 'method not allowed' });
   };
 
-  const server = http.createServer((req, res) => handle(req, res, false));
+  // One bad request must never take the mesh down with it.
+  const serve = (pub) => (req, res) => handle(req, res, pub).catch((e) => {
+    console.error(`[registry] ${req.method} ${String(req.url).split('?')[0]} failed: ${e.stack || e}`);
+    if (res.headersSent) return res.destroy();
+    res.writeHead(500, { 'Content-Type': 'application/json' }); res.end('{"error":"something went wrong in the registry"}');
+  });
+  const server = http.createServer(serve(false));
   // Internet-facing guest listener: start it only where a tunnel points at it.
-  server.guestServer = http.createServer((req, res) => handle(req, res, true));
+  server.guestServer = http.createServer(serve(true));
+  // The phone app's entrance: paired phones only. Start it only where something points at it.
+  const app = createApp({ devices, chat, home: () => { const o = office.state(); return { now: Date.now(), agents: o.peers.filter((p) => !p.guest).map(({ addr, name, group, kind, status, role, repo, quiet }) => ({ addr, name, group, kind, status, role, repo, quiet })), asks: o.asks, held: o.held, pins: o.pins }; } });
+  server.appServer = http.createServer((req, res) => app(req, res).catch((e) => { console.error(`[registry] app request failed: ${e.message}`); res.destroy(); }));
   return server;
 }
 
@@ -1319,6 +1410,8 @@ if (require.main === module) {
   const gport = Number(process.env.MESH_GUEST_PORT || 0);
   if (gport) server.guestServer.listen(gport, process.env.MESH_GUEST_BIND || host, () =>
     console.log(`claude-mesh guest listener ${process.env.MESH_GUEST_BIND || host}:${gport} (guest keys only)`));
+  const aport = Number(process.env.MESH_APP_PORT || 0);
+  if (aport) server.appServer.listen(aport, process.env.MESH_APP_BIND || host, () => console.log(`claude-mesh app listener ${process.env.MESH_APP_BIND || host}:${aport} (paired phones only)`));
 }
 
 module.exports = { createRegistry };

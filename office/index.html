@@ -25,7 +25,7 @@
   <p id="counts">Finding the mesh…</p>
   <section id="needs" hidden><h2>Needs you</h2><ul id="needslist"></ul></section>
   <section><h2>Latest</h2><p id="feednote" hidden></p><ul id="feed"></ul></section>
-  <section class="two"><button id="openlib" type="button">Library</button><button id="openboard" type="button">Pin board</button><button id="openfeeds" type="button">Feeds</button><button id="openguests" type="button">Guest keys</button></section>
+  <section class="two"><button id="openlib" type="button">Library</button><button id="openboard" type="button">Pin board</button><button id="openfeeds" type="button">Feeds</button><button id="openguests" type="button">Guest keys</button><button id="openphones" type="button">Phones</button></section>
   <section><h2><label for="find">Agents</label></h2>
     <input id="find" type="search" placeholder="Name, machine or role" autocomplete="off"><ul id="folk"></ul></section>
 </aside>
@@ -40,7 +40,18 @@
   <header><h2 id="desktitle">Pin board</h2><button id="deskclose" type="button">Close</button></header>
   <iframe id="deskpage" title="Pin board"></iframe>
 </dialog>
+<dialog id="chat" aria-labelledby="chattitle">
+  <header><h2 id="chattitle">Chat</h2><button id="chatclose" type="button">Close</button></header>
+  <p id="chatnote" role="status" hidden></p>
+  <form id="chatlock" hidden><label for="chatpw">Enter your password to open chats. It lasts 15 minutes.</label><input id="chatpw" type="password" autocomplete="current-password" required><button>Open</button></form>
+  <div id="chatmain">
+    <div id="chatlog" tabindex="0" aria-label="Conversation"></div>
+    <div id="chatask" hidden></div>
+    <form id="chatform"><textarea id="chattext" rows="2" maxlength="8000" placeholder="Write to this agent" aria-label="Write to this agent"></textarea><button id="chatsend">Send</button></form>
+  </div>
+</dialog>
 <script src="library.js"></script>
+<script src="chat.js"></script>
 <script src="art.js"></script>
 <script src="town.js"></script>
 </body>

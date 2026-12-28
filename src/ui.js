@@ -246,6 +246,19 @@ ${list.map((f) => `<form class="card" method="POST" action="feeds"><h2>${escHtml
 ${error ? `<div class="card err" role="alert">${escHtml(error)}</div>` : ''}`);
 }
 
+function phonesPage({ list, user, on, code = '', error = '', done = '' }) {
+  const pw = (id) => `<label for="${id}">Your password (${escHtml(user)})</label><input id="${id}" name="password" type="password" autocomplete="current-password" required>`;
+  return shell('Phones', `<div class="top"><h1>Phones</h1></div>
+<p class="dim">A paired phone can read your agents' chats. To allow a command, answer or write to an agent, it asks for Face ID each time.</p>
+${on ? '' : '<div class="card err">The entrance for the app is not switched on, so a phone cannot pair yet.</div>'}
+${done ? `<div class="card" role="status">${escHtml(done)}</div>` : ''}${error ? `<div class="card err" role="alert">${escHtml(error)}</div>` : ''}
+${code ? `<div class="card"><h2>Type this code into the app</h2><pre>${escHtml(code)}</pre><p class="dim">It works once, for 10 minutes, and only on your home network.</p></div>` : ''}
+${list.map((d) => `<form class="card" method="POST" action="phones"><h2>${escHtml(d.name)}</h2><input type="hidden" name="id" value="${escHtml(d.id)}">
+  <p class="dim">${d.platform === 'android' ? 'Android' : 'iPhone'}, paired by ${escHtml(d.user)} ${agoText(d.created)}, last used ${agoText(d.seen)}. Alerts ${d.push ? 'on' : 'off'}.</p>
+  <details><summary>Lost it, or finished with it?</summary>${pw(`p${escHtml(d.id)}`)}<div class="row"><button class="no" name="action" value="remove">Remove this phone</button></div></details></form>`).join('') || '<div class="card">No phone is paired.</div>'}
+<details class="card" ${list.length || code ? '' : 'open'}><summary>Pair a phone</summary><form method="POST" action="phones">${pw('p')}<div class="row"><button class="yes" name="action" value="code">Get a code</button></div></form></details>`);
+}
+
 function page(token) {
   return `<!doctype html>
 <html lang="en"><head>
@@ -489,4 +502,4 @@ ${list.map((g) => `<tr><td>${escHtml(g.label)} <span class="dim">(${escHtml(g.id
 </div></body></html>`;
 }
 
-module.exports = { page, loginPage, approvePage, guestsPage, boardPage, teamsPage, feedsPage, pinPage };
+module.exports = { page, loginPage, approvePage, guestsPage, boardPage, teamsPage, feedsPage, phonesPage, pinPage };

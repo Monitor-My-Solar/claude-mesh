@@ -366,7 +366,7 @@
     const waiting = town.peers.filter((p) => p.status === 'waiting');
     const review = (town.pins || []).filter((p) => p.state === 'review' && !p.lead), reports = (town.pins || []).filter((p) => p.state === 'new');
     $('needs').hidden = !waiting.length && !town.held.length && !review.length && !reports.length;
-    fill($('needslist'), [...reports.map((p) => row(`New report: ${p.title}`, `${p.id} from ${p.by.replace(/^feed: /, '')}, ${ago(p.ts)}`, () => openPin(p.id))), ...review.map((p) => row(`Review: ${p.title}`, `${p.id} from ${short(p.holder)}, handed in ${ago(p.ts)}`, () => openPin(p.id))), ...waiting.map((p) => row(`${p.name} is waiting for you`, `On ${p.group}`, () => find(p.addr))),
+    fill($('needslist'), [...reports.map((p) => row(`New report: ${p.title}`, `${p.id} from ${p.by.replace(/^feed: /, '')}, ${ago(p.ts)}`, () => openPin(p.id))), ...review.map((p) => row(`Review: ${p.title}`, `${p.id} from ${short(p.holder)}, handed in ${ago(p.ts)}`, () => openPin(p.id))), ...waiting.map((p) => { const a = (town.asks || []).find((x) => x.addr === p.addr); return row(`${p.name} is waiting for you`, `On ${p.group}${a ? `, ${a.kind === 'question' ? 'has a question' : a.kind === 'allow' ? 'wants permission' : 'answer at its terminal'}, ${ago(a.ts)}` : ''}`, () => { find(p.addr); window.Chat.open(p.addr); }); }),
       ...[...town.held].sort((a, b) => b.ts - a.ts).map((h) => row(`Approve: ${short(h.from)} to ${short(h.to)}`, `Asked ${ago(h.ts)}`, () => openHeld(h)))]);
     const f = $('feednote'); f.hidden = town.feed !== false || demo;
     f.textContent = '';
@@ -389,7 +389,8 @@
     const e = [...events].reverse().find((x) => x.type === 'message' && x.from === p.addr), g = [...events].reverse().find((x) => x.type === 'message' && x.to === p.addr);
     const tag = (x) => (x.demo ? ' (practice)' : ''); if (e) add('Last wrote to', `${short(e.to) || 'someone'}, ${ago(e.ts)}${tag(e)}`); if (g) add('Last heard from', `${short(g.from)}, ${ago(g.ts)}${tag(g)}`); const has = (town.pins || []).filter((x) => x.holder === p.addr).map((x) => `${x.id}${x.state !== 'review' ? '' : x.lead ? ` (${short(x.lead)} is reviewing it)` : ' (waiting for your review)'}`); if (has.length) add('Holds pin', has.join(', '));
     if (p.quiet) add('Note', 'Its machine has stopped checking in.');
-    const x = el('button', 'Close'); x.type = 'button'; x.onclick = () => select(null); box.replaceChildren(el('h2', p.name), dl, x);
+    const x = el('button', 'Close'); x.type = 'button'; x.onclick = () => select(null); const c = el('button', 'Open chat'); c.type = 'button'; c.onclick = () => window.Chat.open(p.addr);
+    box.replaceChildren(el('h2', p.name), dl, ...(p.guest ? [] : [c, ' ']), x);
   }
 
   // ----------------------------------------------------------------------- data
@@ -439,7 +440,7 @@
   canvas.addEventListener('pointerup', up); canvas.addEventListener('pointercancel', up); canvas.addEventListener('pointerleave', () => { hover = null; });
   canvas.addEventListener('wheel', (e) => { e.preventDefault(); const p = pos(e); zoom(p.x, p.y, Math.exp(-e.deltaY * .0014)); }, { passive: false });
   addEventListener('keydown', (e) => { if (e.key === 'Escape') select(null); });
-  $('openlib').onclick = () => window.Library.open(); $('openboard').onclick = () => openDesk('Pin board', 'board'); $('openfeeds').onclick = () => openDesk('Feeds', 'feeds'); $('openguests').onclick = () => openDesk('Guest keys', 'guests'); $('fit').onclick = fit; $('demo').onclick = () => setDemo(!demo); $('find').oninput = residents;
+  $('openlib').onclick = () => window.Library.open(); $('openboard').onclick = () => openDesk('Pin board', 'board'); $('openfeeds').onclick = () => openDesk('Feeds', 'feeds'); $('openphones').onclick = () => openDesk('Phones', 'phones'); $('openguests').onclick = () => openDesk('Guest keys', 'guests'); $('fit').onclick = fit; $('demo').onclick = () => setDemo(!demo); $('find').oninput = residents;
   const lightName = () => { $('light').textContent = `Light: ${light}`; };
   $('light').onclick = () => { light = { clock: 'day', day: 'night', night: 'clock' }[light] || 'clock'; lightName(); };
   $('toggle').onclick = () => { const hide = document.body.classList.toggle('wide'); $('toggle').textContent = hide ? 'Show panel' : 'Hide panel'; $('toggle').setAttribute('aria-expanded', !hide); };

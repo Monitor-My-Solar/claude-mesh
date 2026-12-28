@@ -11,7 +11,7 @@ const path = require('path');
 
 const DIR = path.join(__dirname, '..', 'office');
 const FILES = { '': ['index.html', 'text/html'], 'town.js': ['town.js', 'text/javascript'], 'library.js': ['library.js', 'text/javascript'],
-                'art.js': ['art.js', 'text/javascript'], 'town.css': ['town.css', 'text/css'] };
+                'art.js': ['art.js', 'text/javascript'], 'chat.js': ['chat.js', 'text/javascript'], 'town.css': ['town.css', 'text/css'] };
 const TICK_MS = Number(process.env.MESH_OFFICE_TICK_MS || 1500);
 const DOCS_MS = 10 * TICK_MS;
 const FRESH_MS = 60_000;
@@ -35,12 +35,14 @@ function createOffice(src) {
     return changed.map((d) => ({ id: `d${d.name}@${d.version}`, type: 'doc', from: d.updatedBy || '', to: '', doc: d.name, ts: d.updatedAt }));
   }
 
-  const state = () => ({
+  // An open question is news at once; the status a machine reports can be 15 seconds old.
+  const state = (asks = src.asks(), has = new Set(asks.map((a) => a.addr))) => ({
     online: true, error: '', feed: true, docs, queue: src.queue(),
-    peers: src.peers().map((p) => ({ addr: `${p.group}/${p.name}`, name: p.name, group: p.group, kind: p.kind || 'claude', status: p.status || '',
+    peers: src.peers().map((p) => ({ addr: `${p.group}/${p.name}`, name: p.name, group: p.group, kind: p.kind || 'claude', status: has.has(`${p.group}/${p.name}`) ? 'waiting' : p.status || '',
       named: !!p.named, role: p.role?.role || '', repo: p.role?.repo || '', cwd: p.cwd || '', guest: !!p.guest, quiet: Date.now() - p.seen > 120_000 }))
       .sort((a, b) => a.addr.localeCompare(b.addr)),
     held: src.held().map((h) => ({ id: h.msg.id, from: h.msg.fromAddr || h.msg.from, to: h.toLabel, ts: h.msg.ts })),
+    asks,
     pins: src.pins().filter((p) => ['new', 'open', 'claimed', 'review'].includes(p.state))
       .map((p) => ({ id: p.id, title: p.title, state: p.state, to: p.to, holder: p.holder, high: !!p.high, ts: p.updated, by: p.by, ...(p.lead ? { lead: p.lead } : {}) })),
     roles: Object.fromEntries(src.roles().map((r) => [r.role, String(r.owns || '').slice(0, 400)])),
@@ -105,7 +107,7 @@ function createOffice(src) {
       'X-Frame-Options': 'SAMEORIGIN', 'Content-Security-Policy': "default-src 'self'; style-src 'self'; img-src 'self' data:; frame-ancestors 'self'" });
     return res.end(body);
   }
-  return { handle };
+  return { handle, state };
 }
 
 module.exports = { createOffice };

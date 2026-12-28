@@ -32,6 +32,8 @@ function load() {
     group:    process.env.MESH_GROUP    || file.group    ||
               (process.env.MESH_RELAY_ID || file.relayId || os.hostname()).toLowerCase(),
     name:     process.env.MESH_NAME     || file.name     || '',
+    // false: nobody can read, answer or write to this machine's chats from the office.
+    chat:     process.env.MESH_CHAT === '0' ? false : file.chat !== false,
     // Extra headers on every registry call, e.g. a Cloudflare Access service
     // token in front of a guest endpoint (configure --cf-access-id/--cf-access-secret).
     headers:  extraHeaders(process.env.MESH_HEADERS, file.headers),

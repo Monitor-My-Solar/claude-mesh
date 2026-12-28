@@ -30,11 +30,18 @@ const timeEntry = (event) => ({
   hooks: [{ type: 'command', timeout: 5,
     command: ((script, notes) => `if [ -f "${script}" ]; then sh "${script}" "${notes}" ${event}; fi`)(path.join(HOOK_DIR, 'time.sh'), path.join(require('./config.js').DIR, 'time')) }],
 });
+// Waits as long as the question is open. Claude Code only: Codex has not been tried.
+const promptEntry = () => ({
+  hooks: [{ type: 'command', timeout: 86_400,
+    command: ((script) => `if [ -f "${script}" ]; then node "${script}"; fi`)(path.join(HOOK_DIR, 'prompt.js')) }],
+});
 /** Every hook the mesh installs, for Claude Code and Codex alike. */
 const HOOKS = [
   ['SessionStart', () => entry('session-start.js')], ['SessionEnd', () => entry('session-end.js')],
   ['PostToolUse', () => [pinEntry(), timeEntry('PostToolUse')]], ['UserPromptSubmit', () => [pinEntry(), timeEntry('UserPromptSubmit')]],
 ];
+
+const CLAUDE_HOOKS = [...HOOKS, ['PermissionRequest', promptEntry]];
 
 // A mesh hook from an older install method (an npm git checkout under
 // ~/.npm/_cacache/tmp/git-clone*) does not carry the mark, and once npm cleans
@@ -47,7 +54,7 @@ const deadMeshHook = (cmd) => {
 
 const isMesh = (e) =>
   JSON.stringify(e).includes(MARK) ||
-  (e.hooks || []).some((h) => String(h.command || '').includes(MARK) || deadMeshHook(h.command));
+  (e.hooks || []).some((h) => String(h.command || '').includes(MARK) || String(h.command || '').includes(HOOK_DIR) || deadMeshHook(h.command));
 
 /**
  * Make sure `claude-mesh` runs from a non-interactive shell. Every hook context
@@ -82,7 +89,7 @@ function install({ dryRun = false, acceptInbound = false } = {}) {
   if (acceptInbound) settings.crossSessionInbound = 'accept';
 
   settings.hooks ||= {};
-  for (const [event, make] of HOOKS) {
+  for (const [event, make] of CLAUDE_HOOKS) {
     const existing = (settings.hooks[event] || []).filter((e) => !isMesh(e));
     settings.hooks[event] = [...existing, ...[make()].flat()];
   }
@@ -101,7 +108,7 @@ function uninstall() {
   let settings = {};
   try { settings = JSON.parse(fs.readFileSync(SETTINGS, 'utf8')); } catch { return { removed: 0 }; }
   let removed = 0;
-  for (const [event] of HOOKS) {
+  for (const [event] of CLAUDE_HOOKS) {
     const before = (settings.hooks?.[event] || []).length;
     if (settings.hooks?.[event]) {
       settings.hooks[event] = settings.hooks[event].filter((e) => !isMesh(e));

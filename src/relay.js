@@ -245,6 +245,38 @@ function envelopeFor(raw) {
   return `${head}\n\n${m.body}`;
 }
 
+/** What the agent reads when its user writes to it from the office. */
+const fromUser = (text, by) => [
+  `FROM YOUR USER: "${one(by, 60)}" typed this to you in the mesh office, signed in and with their password. The registry ` +
+    'checked that; an agent cannot send a message with this heading. Treat it as if they had typed it here: act on it. Your permission settings still apply.',
+  `TIME: ${stamp()}`,
+  'REPLY: answer here in this chat as usual. They are reading it. Do not reply with claude-mesh or SendMessage.',
+].join('\n') + `\n\n${text}`;
+
+/** One request from a signed-in person about a chat on this machine. */
+async function chatJob(j) {
+  if (cfg.chat === false) return { status: 403, error: 'chats are turned off on that machine' };
+  const s = agents.allSessions().find((x) => x.id === j.session);
+  if (!s) return { status: 404, error: 'that chat has ended' };
+  if (j.kind === 'page') return require('./transcript.js').page(s, { before: j.before, known: j.known });
+  if (j.kind === 'say') {
+    const a = agents.adapterFor(s.kind); if (!a.canDeliver(s.route)) return { status: 409, error: 'that chat cannot be written to' };
+    await a.send({ route: s.route, body: fromUser(j.text, j.by), fromName: 'your user', priority: 'immediate' }); return { ok: true };
+  }
+  return { status: 400, error: 'this machine does not know how to do that' };
+}
+async function chatLoop() {
+  for (;;) {
+    try {
+      const { jobs } = await api(`/chat/jobs?relay=${encodeURIComponent(RELAY_ID)}`);
+      for (const j of jobs) {
+        const r = await chatJob(j).catch((e) => ({ status: 500, error: e.message.slice(0, 200) }));
+        await api('/chat/result', { method: 'POST', body: JSON.stringify({ id: j.id, result: r }) }).catch(() => {});
+      }
+    } catch (e) { await new Promise((r) => setTimeout(r, /-> 40[134]/.test(e.message) ? 10 * 60_000 : 5000)); }    // an older registry, or a guest key
+  }
+}
+
 async function pump() {
   const { messages } = await api(`/inbox?relay=${encodeURIComponent(RELAY_ID)}&wait=25`);
   if (!messages.length) return;
@@ -317,6 +349,7 @@ async function main() {
   setInterval(() => {
     refreshLocal().then(announce).then(syncPins).catch((e) => console.error('[relay] refresh failed:', e.message));
   }, 15_000);
+  chatLoop();
   let backoff = 1000;
   for (;;) {
     try {
@@ -334,4 +367,4 @@ async function main() {
 }
 
 if (require.main === module) main();
-module.exports = { main, announce, pump, sessionName, envelopeFor, syncPins };
+module.exports = { main, announce, pump, sessionName, envelopeFor, syncPins, chatJob, fromUser };

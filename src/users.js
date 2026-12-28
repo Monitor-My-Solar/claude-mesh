@@ -59,7 +59,7 @@ function create(username, password, { role = 'viewer' } = {}) {
 function authenticate(username, password) {
   const db = load();
   const u = db.users.find((x) => x.username === String(username || '').trim().toLowerCase());
-  if (!u) return null;
+  if (!u || typeof password !== 'string') return null;
   return verify(password, u.salt, u.key) ? { id: u.id, username: u.username, role: u.role } : null;
 }
 

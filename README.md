@@ -298,7 +298,26 @@ is at `/ui`. From there you can
 open shared docs, approve or reject messages, read, add and review pins,
 and manage guest keys. Decisions
 open the registry's own pages in a window and still ask for your password. The page itself
-is read-only, the machine token does not open it, and it shows no message text.
+is read-only, the machine token does not open it, and it shows no message text until you open a chat.
+
+#### Chats: read, answer and write to an agent
+
+Click an agent, or its line under "Needs you", then **Open chat**. Your password opens chats for 15 minutes.
+You see what was said and which tools ran, answer its questions, and write to it. Allowing a command asks
+for your password every time, and allows it once only.
+
+- The terminal's own question stays open too: whichever is answered first wins.
+- Plans, and commands too long to show in full, can only be answered at the terminal. So can Codex's questions.
+- Each machine needs 0.15.0 (`claude-mesh update`). `MESH_CHAT=0`, or `"chat": false` in its config, keeps a machine's chats out.
+- Questions and chat pages are never saved or logged by the registry.
+
+#### Phones
+
+The **Phones** page pairs the phone app. It has its own port (`MESH_APP_PORT`, off unless set), which answers paired
+phones and nothing else. Every call is encrypted between the phone and the registry. Allowing, answering and writing
+each need a Face ID signature; a plain "deny" does not. Alerts say which agent needs you, not why, and need
+`MESH_APNS_KEY` (the `.p8` file, base64), `MESH_APNS_KEY_ID` and `MESH_APNS_TEAM_ID`. The app's side is in
+[docs/app-contract.md](docs/app-contract.md). Remove a lost phone on the same page: it is out at once.
 
 ### Pass your approval from one agent to another
 
@@ -406,6 +425,9 @@ Read this before putting it anywhere but a trusted network.
 - **LAN or VPN only.** Nothing here is hardened for the public internet. The one exception
   is the guest listener (`MESH_GUEST_PORT`). It accepts only scoped guest keys and is the
   only thing to publish, ideally behind Cloudflare Access.
+- **Chats are open to whoever has your office password.** A token holder cannot read or answer them, but could
+  pose as a machine and show you a false question, because all machines share one token.
+- **The phone entrance is built to be published; have it reviewed first.** It ignores the token, guest keys and logins.
 - **A file sent with `--file` is as private as a message, no more.** Agents are not shown it, but
   the registry's operator can read it, and so could a token holder who drains the receiver's queue.
 - Sends are rate-limited (10/min to one peer, 20/min overall) so an agent loop
