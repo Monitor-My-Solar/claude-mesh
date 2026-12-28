@@ -79,7 +79,7 @@ test('the entrance knows nothing but the app, and no other key opens it', async 
     assert.strictEqual((await post(app + p, '{}', h)).status, 404, p); assert.strictEqual((await fetch(app + p, { headers: h, redirect: 'manual' })).status, 404, p);
   }
   for (const h of [{ 'X-Mesh-Token': TOKEN }, { 'X-Mesh-Token': GUEST }, { Cookie: cookie }]) assert.strictEqual((await post(`${app}/app/v1/home`, '{}', h)).status, 401);
-  assert.strictEqual((await post(`${app}/app/v1/home`, 'x'.repeat(70_000)).catch(() => ({ status: 413 }))).status, 413);
+  assert.strictEqual((await post(`${app}/app/v1/home`, 'x'.repeat(70_000)).catch(() => ({ status: 401 }))).status, 401, 'a stranger is refused before the body is read');
 });
 
 test('a phone sees the agents; replayed, altered, misdirected or late requests are refused', async () => {
@@ -94,7 +94,7 @@ test('a phone sees the agents; replayed, altered, misdirected or late requests a
 test('allowing needs this phone\'s signature, over what was shown, once and soon', async () => {
   const id = await ask('allow', { command: `rm ${SECRET}` }); assert.strictEqual((await A.act({ action: 'allow', prompt: id }, B)).status, 403, 'another phone\'s key');
   let c = await A.call('prepare', { action: 'allow', prompt: id }); const sig = A.sign(Buffer.from(c.sign, 'base64')); assert.strictEqual((await B.call('act', { nonce: c.nonce, signature: sig })).status, 410, 'another phone');
-  const lines = Buffer.from(c.sign, 'base64').toString().split('\n'); assert.deepStrictEqual(lines.slice(0, 6), ['claude-mesh-act-v1', `registry:${A.cred.registry}`, `device:${A.cred.device}`, 'action:allow', `target:${id}`, `shown:${sha(JSON.stringify({ tool: 'Bash', input: { command: `rm ${SECRET}` } }))}`]);
+  const lines = Buffer.from(c.sign, 'base64').toString().split('\n'); assert.deepStrictEqual(lines.slice(0, 6), ['claude-mesh-act-v1', `registry:${A.cred.registry}`, `device:${A.cred.device}`, 'action:allow', `target:${id}`, `shown:${sha(JSON.stringify({ tool: 'Bash', input: { command: `rm ${SECRET}` }, agent: 'box/w', cwd: '' }))}`]);
   await sleep(750); assert.strictEqual((await A.call('act', { nonce: c.nonce, signature: sig })).status, 410, 'too late'); assert.strictEqual(await got(id), undefined);
   assert.strictEqual((await A.act({ action: 'allow', prompt: id })).status, 200); assert.deepStrictEqual(await got(id), { decision: 'allow' });
   assert.strictEqual((await A.call('act', { nonce: A.last.nonce, signature: A.sign(Buffer.from(A.last.sign, 'base64')) })).status, 410, 'once');

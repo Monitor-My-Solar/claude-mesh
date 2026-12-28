@@ -255,7 +255,7 @@ ${on ? '' : '<div class="card err">The entrance for the app is not switched on, 
 ${done ? `<div class="card" role="status">${escHtml(done)}</div>` : ''}${error ? `<div class="card err" role="alert">${escHtml(error)}</div>` : ''}
 ${code ? `<div class="card"><h2>${link ? 'Scan this with your iPhone\'s camera' : 'Type this code into the app'}</h2>${link ? `${qr.svg(link)}<p>Or type this into the app:</p>` : ''}<pre>${escHtml(code)}</pre><p class="dim">It works once, for 10 minutes, and only on your home network.</p></div>` : ''}
 ${list.map((d) => `<form class="card" method="POST" action="phones"><h2>${escHtml(d.name)}</h2><input type="hidden" name="id" value="${escHtml(d.id)}">
-  <p class="dim">${d.platform === 'android' ? 'Android' : 'iPhone'}, paired by ${escHtml(d.user)} ${agoText(d.created)}, last used ${agoText(d.seen)}. Alerts ${d.push ? 'on' : 'off'}.</p>
+  <p class="dim">${d.platform === 'android' ? 'Android' : 'iPhone'}, paired by ${escHtml(d.user)} ${agoText(d.created)}, last used ${agoText(d.seen)}. Alerts ${d.push ? 'on' : 'off'}.</p>${d.ended ? '<p class="dim"><b>No longer works:</b> the password it was paired with has changed. Pair it again to use it.</p>' : ''}
   <details><summary>Lost it, or finished with it?</summary>${pw(`p${escHtml(d.id)}`)}<div class="row"><button class="no" name="action" value="remove">Remove this phone</button></div></details></form>`).join('') || '<div class="card">No phone is paired.</div>'}
 <details class="card" ${list.length || code ? '' : 'open'}><summary>Pair a phone</summary><form method="POST" action="phones">${pw('p')}<div class="row"><button class="yes" name="action" value="code">Get a code</button></div></form></details>`);
 }
@@ -351,7 +351,7 @@ async function load(){
       .map(p => {
         const age = Date.now() - p.seen;
         const stale = age > 60000;
-        const st = stale ? 'stale' : (p.status||'idle');
+        const st = stale ? 'stale' : /^[a-z-]{1,20}$/.test(p.status||'') ? p.status : 'idle';
         const behind = p.version && newest && p.version !== newest;
         return '<tr>' +
           '<td class="'+(p.named?'named':'')+'">'+esc(p.name)+'</td>' +
@@ -461,7 +461,7 @@ ${made ? `<div class="card"><h2 class="ok">Key made for ${escHtml(made.guest.lab
   <p class="dim">Send the key privately (not in a shared channel). Revoke it below at any time.</p></div>` : ''}
 <div class="card"><h2>Existing keys</h2>
 ${list.length ? `<table><tr><th>guest</th><th>may message</th><th>docs</th><th>expires</th><th>last seen</th><th></th></tr>
-${list.map((g) => `<tr><td>${escHtml(g.label)} <span class="dim">(${escHtml(g.id)})</span></td><td>${escHtml(g.target)}</td>
+${list.map((g) => `<tr><td>${escHtml(g.label)} <span class="dim">(${escHtml(g.id)}${g.createdBy ? `, made by ${escHtml(g.createdBy)}` : ''})</span></td><td>${escHtml(g.target)}</td>
   <td>${escHtml(g.docs)}/</td><td>${day(g.expires)}</td><td class="dim">${g.lastSeen ? day(g.lastSeen) : 'never'}</td>
   <td>${g.active ? `<form method="POST" action="guests" style="margin:0"><input type="hidden" name="action" value="revoke">
   <input type="hidden" name="id" value="${escHtml(g.id)}"><button class="rev">revoke</button></form>`

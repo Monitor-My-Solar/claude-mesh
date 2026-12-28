@@ -39,7 +39,7 @@ function createOffice(src) {
   const state = (asks = src.asks(), has = new Set(asks.map((a) => a.addr))) => ({
     online: true, error: '', feed: true, docs, queue: src.queue(),
     peers: src.peers().map((p) => ({ addr: `${p.group}/${p.name}`, name: p.name, group: p.group, kind: p.kind || 'claude', status: has.has(`${p.group}/${p.name}`) ? 'waiting' : p.status || '',
-      named: !!p.named, role: p.role?.role || '', repo: p.role?.repo || '', cwd: p.cwd || '', guest: !!p.guest, quiet: Date.now() - p.seen > 120_000 }))
+      named: !!p.named, role: p.role?.role || '', repo: p.role?.repo || '', cwd: p.guest ? '' : p.cwd || '', guest: !!p.guest, quiet: Date.now() - p.seen > 120_000 }))
       .sort((a, b) => a.addr.localeCompare(b.addr)),
     held: src.held().map((h) => ({ id: h.msg.id, from: h.msg.fromAddr || h.msg.from, to: h.toLabel, ts: h.msg.ts })),
     asks,

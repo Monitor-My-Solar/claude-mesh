@@ -15,10 +15,13 @@
  * the SAME existing lines differently is a conflict.
  */
 
-const MAX_CELLS = 8_000_000;   // LCS table budget; bigger diffs report a conflict
+const MAX_CELLS = 4_000_000;   // LCS table budget; bigger diffs report a conflict
 
 /** For each line of a, the index of its match in b (LCS), or -1. */
-function lcsMatch(a, b) {
+function lcsMatch(a, b, max = MAX_CELLS) {
+  // Compare numbers, not text: long lines that differ only at the end are slow to tell apart.
+  const ids = new Map(), num = (l) => { let n = ids.get(l); if (n === undefined) ids.set(l, n = ids.size); return n; };
+  a = a.map(num); b = b.map(num);
   const m = new Array(a.length).fill(-1);
   // Common prefix/suffix first: edits are usually small, so this keeps the
   // quadratic part tiny even on large docs.
@@ -28,7 +31,7 @@ function lcsMatch(a, b) {
   while (ea > s && eb > s && a[ea - 1] === b[eb - 1]) { ea--; eb--; m[ea] = eb; }
   const n = ea - s, k = eb - s;
   if (!n || !k) return m;
-  if (n * k > MAX_CELLS) return null;
+  if (n * k > max) return null;
   const w = k + 1;
   const dp = new Uint32Array((n + 1) * w);
   for (let i = n - 1; i >= 0; i--)
@@ -85,15 +88,16 @@ function setSection(doc, heading, body) {
   const want = String(heading).replace(/^#+\s*/, '').trim().toLowerCase();
   const level = (String(heading).match(/^(#+)\s/)?.[1].length) || 2;
   const lines = String(doc || '').split('\n');
-  const isHead = (l) => /^(#{1,6})\s+(.*)$/.exec(l);
+  // No pattern here may retry from every space of a long line: anyone who can write a doc chooses the text.
+  const isHead = (l) => { const h = /^(#{1,6})\s/.exec(l); return h && [l, h[1], l.slice(h[1].length)]; };
   let start = -1, lvl = level;
   for (let i = 0; i < lines.length; i++) {
     const h = isHead(lines[i]);
     if (h && h[2].trim().toLowerCase() === want) { start = i; lvl = h[1].length; break; }
   }
-  const content = String(body ?? '').replace(/\s+$/, '');
+  const content = String(body ?? '').trimEnd();
   if (start < 0) {
-    const cur = String(doc || '').replace(/\s+$/, '');
+    const cur = String(doc || '').trimEnd();
     return `${cur ? cur + '\n\n' : ''}${'#'.repeat(level)} ${String(heading).replace(/^#+\s*/, '').trim()}\n${content}\n`;
   }
   let end = lines.length;
@@ -102,8 +106,9 @@ function setSection(doc, heading, body) {
     if (h && h[1].length <= lvl) { end = i; break; }
   }
   const after = lines.slice(end);
-  return [...lines.slice(0, start + 1), content, ...(after.length ? [''] : []), ...after].join('\n')
-    .replace(/\n*$/, '\n');
+  const out = [...lines.slice(0, start + 1), content, ...(after.length ? [''] : []), ...after].join('\n');
+  let to = out.length; while (to && out[to - 1] === '\n') to--;
+  return out.slice(0, to) + '\n';
 }
 
 /**
@@ -112,7 +117,7 @@ function setSection(doc, heading, body) {
  */
 function summarizeDiff(before, after, maxLines = 40) {
   const A = String(before ?? '').split('\n'), B = String(after ?? '').split('\n');
-  const m = lcsMatch(A, B);
+  const m = lcsMatch(A, B, 1_000_000);         // a notice is not worth holding everyone up for
   if (!m) return { text: '(change too large to summarise)', added: 0, removed: 0 };
   const out = [];
   let added = 0, removed = 0, i = 0, j = 0, lastOut = -2;

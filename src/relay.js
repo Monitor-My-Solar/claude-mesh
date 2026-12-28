@@ -15,6 +15,7 @@ const VERSION = require('./version.js');
 const cfg = require('./config.js').load();
 const { stamp, when } = require('./time.js');
 const { registry: REGISTRY, token: TOKEN, relayId: RELAY_ID, group: GROUP } = cfg;
+const GUEST = String(TOKEN || '').startsWith('mg_');
 
 const headers = () => ({
   'Content-Type': 'application/json',
@@ -255,9 +256,10 @@ const fromUser = (text, by) => [
 
 /** One request from a signed-in person about a chat on this machine. */
 async function chatJob(j) {
-  if (cfg.chat === false) return { status: 403, error: 'chats are turned off on that machine' };
+  if (cfg.chat === false || GUEST) return { status: 403, error: 'chats are turned off on that machine' };
   const s = agents.allSessions().find((x) => x.id === j.session);
-  if (!s) return { status: 404, error: 'that chat has ended' };
+  // From 0.15.5 the registry says which agent the person chose. If that id is another agent here, it goes nowhere.
+  if (!s || (j.name && s.slug !== j.name)) return { status: 404, error: 'that chat has ended' };
   if (j.kind === 'page') return require('./transcript.js').page(s, { before: j.before, known: j.known });
   if (j.kind === 'say') {
     const a = agents.adapterFor(s.kind); if (!a.canDeliver(s.route)) return { status: 409, error: 'that chat cannot be written to' };
@@ -266,6 +268,7 @@ async function chatJob(j) {
   return { status: 400, error: 'this machine does not know how to do that' };
 }
 async function chatLoop() {
+  if (GUEST) return;                  // someone else's mesh: it never reads or writes chats here
   for (;;) {
     try {
       const { jobs } = await api(`/chat/jobs?relay=${encodeURIComponent(RELAY_ID)}`);

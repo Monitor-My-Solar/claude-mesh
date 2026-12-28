@@ -6,13 +6,14 @@
  * trade for not persisting anything that behaves like a credential.
  */
 const { randomBytes } = require('crypto');
+const users = require('./users.js');
 
 const TTL_MS = Number(process.env.MESH_SESSION_TTL_MS || 7 * 24 * 3600 * 1000);
-const sessions = new Map();   // sid -> {user, expires}
+const sessions = new Map();   // sid -> {user, stamp, expires}
 
 function create(user) {
   const sid = randomBytes(32).toString('hex');
-  sessions.set(sid, { user, expires: Date.now() + TTL_MS });
+  sessions.set(sid, { user, stamp: users.stamp(user.username), expires: Date.now() + TTL_MS });
   return sid;
 }
 
@@ -20,6 +21,9 @@ function get(sid) {
   const s = sessions.get(sid);
   if (!s) return null;
   if (Date.now() > s.expires) { sessions.delete(sid); return null; }
+  // Ends with the account, and with the password it was opened with.
+  let now; try { now = users.stamp(s.user.username); } catch { return null; }
+  if (!now || now !== s.stamp) { sessions.delete(sid); return null; }
   return s.user;
 }
 
@@ -30,7 +34,7 @@ function parseCookies(header) {
   for (const part of String(header || '').split(';')) {
     const i = part.indexOf('=');
     if (i === -1) continue;
-    out[part.slice(0, i).trim()] = decodeURIComponent(part.slice(i + 1).trim());
+    try { out[part.slice(0, i).trim()] = decodeURIComponent(part.slice(i + 1).trim()); } catch { /* another site's odd cookie is not ours to fail on */ }
   }
   return out;
 }

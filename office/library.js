@@ -7,8 +7,10 @@
   const el = (tag, txt, cls) => { const e = document.createElement(tag); if (txt !== undefined) e.textContent = txt; if (cls) e.className = cls; return e; };
   const when = (ts) => new Date(ts).toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
 
+  const LONG = 8000;       // anything longer is shown as it is: no pattern gets to chew on it
   /** `code`, **bold**, *italic* and [links](http…) into parent. */
   function inline(parent, s) {
+    if (s.length > LONG) { parent.append(s); return parent; }
     const re = /(`+)([^`]|[^`].*?[^`])\1(?!`)|\*\*(.+?)\*\*|(?<![\w*])\*([^\s*][^*]*?)\*(?![\w*])|\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)|(https?:\/\/[^\s<>)`]*[^\s<>)`.,;:])/g;
     let at = 0, m;
     while ((m = re.exec(s))) {
@@ -25,11 +27,13 @@
   const ITEM = /^(\s*)([-*+]|\d+[.)])\s+(.*)$/, RULE = /^\s*([-*_])(\s*\1){2,}\s*$/, FENCE = /^\s*(```+|~~~+)/;
   const TABLE = /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/;
 
+  
   function render(md) {
     const out = document.createDocumentFragment(), L = md.replace(/\r/g, '').split('\n'); let i = 0;
-    const block = (l, n) => !l.trim() || /^#{1,6}\s/.test(l) || FENCE.test(l) || ITEM.test(l) || /^\s*>/.test(l) || RULE.test(l) || (l.includes('|') && n !== undefined && n.includes('-') && n.includes('|') && TABLE.test(n));
+    const block = (l, n) => l.length > LONG || !l.trim() || /^#{1,6}\s/.test(l) || FENCE.test(l) || ITEM.test(l) || /^\s*>/.test(l) || RULE.test(l) || (l.includes('|') && n !== undefined && n.includes('-') && n.length <= LONG && n.includes('|') && TABLE.test(n));
     while (i < L.length) {
       const l = L[i]; let m;
+      if (l.length > LONG) { out.append(el('p', l)); i++; continue; }
       if (!l.trim()) { i++; continue; }
       if ((m = FENCE.exec(l))) {
         const mark = m[1], code = []; i++; while (i < L.length && !L[i].trim().startsWith(mark)) code.push(L[i++]); i++;
@@ -37,7 +41,7 @@
       }
       if ((m = /^(#{1,6})\s+(.*?)\s*#*$/.exec(l))) { out.append(inline(el('h' + Math.min(4, m[1].length)), m[2])); i++; continue; }
       if (RULE.test(l)) { out.append(el('hr')); i++; continue; }
-      if (l.includes('|') && L[i + 1]?.includes('|') && TABLE.test(L[i + 1])) {
+      if (l.includes('|') && L[i + 1]?.includes('|') && L[i + 1].length <= LONG && TABLE.test(L[i + 1])) {
         const t = el('table'), h = el('tr'); cells(l).forEach((x) => h.append(inline(el('th'), x))); t.append(h); i += 2;
         while (i < L.length && L[i].includes('|') && L[i].trim()) { const r = el('tr'); cells(L[i++]).forEach((x) => r.append(inline(el('td'), x))); t.append(r); }
         const w = el('div', undefined, 'wide'); w.append(t); out.append(w); continue;

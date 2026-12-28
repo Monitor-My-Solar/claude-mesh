@@ -25,7 +25,9 @@ function createChat({ peers, onPrompt = () => {} }) {
   const byAddr = (a) => [...peers.values()].find((p) => !p.guest && `${p.group}/${p.name}`.toLowerCase() === String(a || '').toLowerCase());
   const bySession = (sid) => [...peers.values()].find((p) => !p.guest && p.sessionId && p.sessionId === sid);
   const addr = (p) => `${p.group}/${p.name}`;
-  const prune = () => { for (const [id, p] of prompts) if (Date.now() - p.seen > FRESH_MS) { p.wake?.(); prompts.delete(id); } };
+  // A question belongs to the agent that raised it. If its chat now goes by another name, it is dropped, and its hook asks again under the new one.
+  const moved = (p) => { const q = bySession(p.session); return q && addr(q) !== p.addr; };
+  const prune = () => { for (const [id, p] of prompts) if (Date.now() - p.seen > FRESH_MS || moved(p)) { p.wake?.(); prompts.delete(id); } };
   const view = (p) => ({ id: p.id, tool: p.tool, kind: p.kind, input: p.input, ts: p.ts, answered: !!p.answer });
   const take = (relay) => { const out = []; for (const j of jobs.values()) if (j.relay === relay && !j.lent) { j.lent = true; const { done, lent, relay: _r, ...o } = j; out.push(o); } return out; };
 
@@ -37,7 +39,7 @@ function createChat({ peers, onPrompt = () => {} }) {
       const id = randomBytes(12).toString('hex');
       const end = (r) => { clearTimeout(t); jobs.delete(id); resolve(r); };
       const t = setTimeout(() => end(fail(504, `${p.group} did not answer`)), JOB_MS);
-      jobs.set(id, { id, relay: String(p.relay).toLowerCase(), kind, session: p.sessionId, agent: p.kind || 'claude', ...data, done: end });
+      jobs.set(id, { id, relay: String(p.relay).toLowerCase(), kind, session: p.sessionId, name: p.name, agent: p.kind || 'claude', ...data, done: end });
       for (const w of [...idle]) if (w.relay === String(p.relay).toLowerCase()) w.wake();
     });
   }
@@ -59,7 +61,7 @@ function createChat({ peers, onPrompt = () => {} }) {
       const p = bySession(d.session); if (!p) return fail(404, 'unknown session');
       if (prompts.size >= MAX_PROMPTS && !prompts.has(d.id)) return fail(503, 'too many');
       const had = prompts.get(d.id);
-      if (!had) prompts.set(d.id, { id: d.id, session: d.session, tool: d.tool.slice(0, 120), kind: d.kind, input: d.input, ts: Date.now(), seen: Date.now() });
+      if (!had) prompts.set(d.id, { id: d.id, session: d.session, addr: addr(p), cwd: String(p.cwd || ''), tool: d.tool.slice(0, 120), kind: d.kind, input: d.input, ts: Date.now(), seen: Date.now() });
       if (!had) onPrompt({ id: d.id, kind: d.kind, addr: addr(p) });
       return { ok: true };
     },

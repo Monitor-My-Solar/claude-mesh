@@ -597,13 +597,13 @@ async function main() {
     if (sub === 'passwd') {
       const name = a[0], pw = arg(a, '--password');
       if (!name || !pw) { console.error('usage: claude-mesh user passwd <username> --password <pw>'); process.exit(1); }
-      try { users.setPassword(name, pw); console.log('password updated'); }
+      try { users.setPassword(name, pw); console.log('password updated. Browsers signed in with the old one are signed out, and phones paired with it have to be paired again'); }
       catch (e) { console.error(`claude-mesh: ${e.message}`); process.exit(1); }
       return;
     }
     if (sub === 'remove' || sub === 'rm') {
       const n = users.remove(a[0]);
-      return console.log(n ? `removed ${a[0]}` : `no such user '${a[0]}'`);
+      return console.log(n ? `removed ${a[0]}. Their browsers and phones no longer work. Guest keys and feeds they made still do: check the Guest keys and Feeds pages` : `no such user '${a[0]}'`);
     }
     console.error(`unknown: user ${sub}`); process.exit(1);
   }

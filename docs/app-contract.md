@@ -1,6 +1,6 @@
 # The phone app's contract with the mesh (v1)
 
-The app talks to one address and one only. Every call is `POST /app/v1/<op>`. Anything else is 404. Works on the LAN only until the user opens the tunnel.
+The app talks to one address and one only. Every call is `POST /app/v1/<op>`. Anything else is 404. Works on the LAN only until the user opens the tunnel. From outside, `pair` is always refused (403); everything else is the same.
 
 ## Two secrets, two jobs
 
@@ -36,7 +36,7 @@ Body: AES-256-GCM ciphertext with the 16-byte tag on the end.
 
 The answer has its own `X-Mesh-Nonce`. Same scheme with info `claude-mesh registry to app` and additional data `claude-mesh-app-v1\n<the nonce YOU sent>\n<HTTP status>`. Errors are encrypted too: `{error, now}`; show `error` as it is.
 
-- 401 with a plain body: this phone is not recognised (removed, or never paired). Offer to pair again.
+- 401 with a plain body: this phone is not recognised (removed, never paired, or the office password it was paired with has changed). Offer to pair again.
 - 409 with `code: "clock"` (from 0.15.2): this phone is more than 2 minutes out. Use `now` as an offset and retry once.
 - An answer that does not decrypt is not from the mesh. Show nothing from it.
 
@@ -45,7 +45,7 @@ The answer has its own `X-Mesh-Nonce`. Same scheme with info `claude-mesh regist
 - **home** `{}` → `{now, agents: [{addr, name, group, kind, status, role, repo, quiet}], asks: [{addr, kind, ts}], held: [{id, from, to, ts}], pins: [{id, title, state, to, holder, high, ts, by, lead?}]}`. `held` are messages waiting for the user's approval in the office; `pins` are the unfinished ones, `state` is new, open, claimed or review
 - **pin** `{id}` → one pin in full, with `body`, `result` and `log` (from 0.15.2). Reading only: approving is done in the office for now
 - **chat** `{agent, before?, known?}` → `{items: [{who: "you"|"agent"|"tool"|"mesh", text, tool?, from?, ts, cut?}], before, size, status, prompts}`. Pass `before` back for older items (0 means the start). Pass `size` back as `known`; `{same: true}` means nothing new. Poll every 4 s while the screen is open, not in the background.
-  - each of `prompts`: `{id, kind: "allow"|"question"|"look", ts, answered, shown}`. **`shown` is a JSON string.** Parse it for display (`{tool, input}`) and keep the original string for hashing. Show ALL of `input` for an allow, not only `command`. `look` can only be answered at its terminal.
+  - each of `prompts`: `{id, kind: "allow"|"question"|"look", ts, answered, shown}`. **`shown` is a JSON string.** Parse it for display (`{tool, input, agent, cwd}`; `agent` and `cwd` from 0.15.5) and keep the original string for hashing. **Show `agent` ("machine/name") and `cwd` (its folder) on the approval screen, from this string and not from the page you came from:** they are part of what Face ID signs. Show ALL of `input` for an allow, not only `command`. `look` can only be answered at its terminal.
 - **prepare** → `{nonce, expires, sign}`, good for 2 minutes and one use:
   - `{action: "allow", prompt}`
   - `{action: "answer", prompt, picks: [{pick: [option numbers from 0], other: "typed"}]}`, one entry per question; exactly one choice unless `multiSelect`

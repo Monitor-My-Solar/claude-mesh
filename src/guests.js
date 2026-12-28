@@ -16,7 +16,8 @@
  *   docs     the doc folder the guest may read and write ("us" -> us/...)
  *
  * A guest's sessions are registered under group "guest-<id>" with names
- * prefixed "<id>-", and never carry a role, so a guest cannot take over an
+ * prefixed "<id>~" (neither an id nor a guest's own name can hold a "~", so no
+ * two guests, and no guest and agent, can ever share one), and never carry a role, so a guest cannot take over an
  * internal session's name or answer to an internal role.
  */
 const fs = require('fs');
@@ -35,7 +36,10 @@ const slugId = (v) => String(v ?? '').toLowerCase().replace(/[^a-z0-9]+/g, '-').
 const PRESETS = {
   // Firmware images, dumps and other binaries: long base64 / hex runs, raw bytes.
   binary: { label: 'firmware / binary data (base64, hex dumps, raw bytes)', test: (t) =>
-    /[A-Za-z0-9+/]{160,}={0,2}/.test(t) ? 'a long base64 run (looks like a file or firmware image)'
+    // The same, as tools print them: base64 in lines, xxd and hexdump with their offsets.
+    /(?:^|\n)(?:[ \t>]*[A-Za-z0-9+/]{40,}={0,2}[ \t]*\r?(?:\n|$)){3,}/.test(t) ? 'lines of base64 (looks like a file or firmware image)'
+    : /(?:^|\n)(?:[ \t>]*[0-9a-fA-F]{4,16}(?::[ \t]*|[ \t]{2,})(?:[0-9a-fA-F]{2,8}[ \t]+){4}[^\n]*(?:\n|$)){3,}/.test(t) ? 'a hex dump'
+    : /[A-Za-z0-9+/]{160,}={0,2}/.test(t) ? 'a long base64 run (looks like a file or firmware image)'
     : /[0-9a-fA-F]{128,}/.test(t) ? 'a long hex string (looks like a firmware or memory dump)'
     : /(?:\b[0-9a-fA-F]{2}[ ,:]+){48,}/.test(t) ? 'a hex dump'
     : /[\u0000-\u0008\u000e-\u001a]/.test(t) ? 'raw binary bytes' : '' },
@@ -48,14 +52,17 @@ const PRESETS = {
 
 /** "word or phrase" (case-insensitive) or "/regex/flags", one per line. */
 function compileBlock(lines) {
-  const out = [];
-  for (const raw of String(lines || '').split('\n').map((l) => l.trim()).filter(Boolean).slice(0, 30)) {
+  const out = [], all = String(lines || '').split('\n').map((l) => l.trim()).filter(Boolean);
+  // Refused, never shortened: a rule that was quietly cut is one that does not work.
+  if (all.length > 30) throw new Error(`at most 30 block patterns (you gave ${all.length})`);
+  for (const raw of all) {
+    if (raw.length > 200) throw new Error(`that block pattern is too long (at most 200 characters): ${raw.slice(0, 40)}...`);
     const m = /^\/(.+)\/([a-z]*)$/.exec(raw);
     try {
       const flags = (m?.[2] || '').replace(/[gyi]/g, '') + 'i';   // stateless, always case-insensitive
       const re = m ? new RegExp(m[1], flags)
                    : new RegExp(raw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
-      out.push({ src: raw.slice(0, 200), re });
+      out.push({ src: raw, re });
     } catch (e) { throw new Error(`bad block pattern ${raw}: ${e.message}`); }
   }
   return out;
@@ -73,7 +80,8 @@ const cleanRules = (v) => String(v ?? '').replace(/\r/g, '').replace(/[\u0000-\u
 const cleanPresets = (v) => (Array.isArray(v) ? v : [v]).filter((p) => PRESETS[p]);
 const cleanBlock = (v) => compileBlock(Array.isArray(v) ? v.join('\n') : v).map((b) => b.src);
 
-function createGuests(file) {
+/** taken(folder): whether shared docs already sit there. */
+function createGuests(file, { taken = () => false } = {}) {
   let db = { v: 1, guests: [] };
   try { const d = JSON.parse(fs.readFileSync(file, 'utf8')); if (Array.isArray(d.guests)) db = d; } catch {}
 
@@ -103,10 +111,13 @@ function createGuests(file) {
       if (!base) throw new Error('give the guest a name (letters and digits)');
       const t = cleanTarget(target);
       if (!t) throw new Error('target must be a role name (dongle-firmware) or group/session (mybox/support-agent)');
-      const d = slugName(docs || base);
-      if (!d) throw new Error('doc folder must be a simple name like "us"');
       let id = base, n = 2;
-      while (find(id)) id = `${base}${n++}`.slice(0, 24);
+      while (find(id)) id = `${base.slice(0, 20)}${n++}`;
+      const d = slugName(docs || id);
+      if (!d) throw new Error('doc folder must be a simple name like "us"');
+      // A folder nobody chose must be a new one. Typing its name is how to share one on purpose.
+      if (!String(docs || '').trim() && (taken(d) || db.guests.some((x) => x.docs === d)))
+        throw new Error(`the doc folder "${d}" is already in use. Type a new folder name, or type "${d}" to share it with this guest on purpose`);
       const secret = randomBytes(24).toString('base64url');
       const ttl = Math.min(Math.max(Number(days) || 90, 1), 365);
       const guest = {
@@ -170,17 +181,20 @@ function docAllowed(g, raw) {
 /** A doc subscription pattern a guest may use: its folder or something in it. */
 function patternAllowed(g, pattern) {
   if (!pattern || pattern === '*') return false;
-  return docAllowed(g, pattern.replace(/\/$/, ''));
+  // Already tidied by the caller. Tidying twice would turn "us.md" into "us".
+  const n = pattern.endsWith('/') ? pattern.slice(0, -1) : pattern;
+  return n === g.docs || n.startsWith(g.docs + '/');
 }
 
 const groupOf = (g) => `guest-${g.id}`;
 const relayOf = (g) => `guest-${g.id}`;
-/** The registry name of a guest's session: "<id>-<their name>". */
+const prefixOf = (g) => `${g.id}~`;
+/** The registry name of a guest's session: "<id>~<their name>". */
 function nameOf(g, raw) {
-  const last = String(raw ?? '').trim().split('/').pop();
+  let last = String(raw ?? '').slice(0, 400).trim().split('/').pop();
+  if (last.startsWith(prefixOf(g)) || last.startsWith(`${g.id}-`)) last = last.slice(g.id.length + 1);   // "-" was the mark before 0.15.5
   const n = last.replace(/[^A-Za-z0-9._-]+/g, '-').slice(0, 80);
-  if (!n) return '';
-  return n.startsWith(`${g.id}-`) ? n : `${g.id}-${n}`;
+  return n ? prefixOf(g) + n : '';
 }
 
-module.exports = { createGuests, docAllowed, patternAllowed, groupOf, relayOf, nameOf, blockedFor, PRESETS };
+module.exports = { createGuests, docAllowed, patternAllowed, groupOf, relayOf, nameOf, prefixOf, blockedFor, PRESETS };

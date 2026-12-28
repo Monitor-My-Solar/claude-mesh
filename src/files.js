@@ -29,7 +29,8 @@ const MAX_PER_MESSAGE = 5;
 const size = (n) => (n < 1024 ? `${n} bytes` : n < MB ? `${(n / 1024).toFixed(1)} KB` : `${(n / MB).toFixed(1)} MB`);
 /** A name that is safe to save under: the last path part, no control characters, not hidden. */
 const safeName = (v) => String(v ?? '').split(/[\\/]/).pop()
-  .replace(/[\u0000-\u001f\u007f-\u009f\u200e\u200f\u2028-\u202e\u2066-\u2069<>:"|?*`$]+/g, '_').trim().replace(/^\.+/, '').slice(-120) || 'file';
+  .replace(/[\u0000-\u001f\u007f-\u009f\u200e\u200f\u2028-\u202e\u2066-\u2069<>:"|?*`$]+/g, '_').trim().replace(/^\.+/, '').slice(-120)
+  .replace(/[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g, '') || 'file';      // the cut can halve an emoji
 
 function createFiles(dir) {
   const index = new Map();      // sha256(id) -> {size, sha256, at, expires, attached, name}

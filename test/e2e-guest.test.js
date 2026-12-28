@@ -36,7 +36,7 @@ const cli = (args) => new Promise((resolve) => execFile(process.execPath, [path.
   { env: guestEnv(), timeout: 30000 }, (err, stdout, stderr) => resolve({ code: err ? err.code : 0, stdout, stderr })));
 
 test('the guest relay registers under the guest group and prefix', async () => {
-  const peer = await until(async () => (await lan('/peers')).peers.find((p) => p.name === 'dan-worker-one'),
+  const peer = await until(async () => (await lan('/peers')).peers.find((p) => p.name === 'dan~worker-one'),
     { timeout: 15000, what: 'the guest relay to register' });
   assert.strictEqual(peer.group, 'guest-dan');
   assert.strictEqual(peer.role, null);
@@ -45,7 +45,7 @@ test('the guest relay registers under the guest group and prefix', async () => {
 test('a LAN agent asks the guest; the guest answers with its REPLY command', async () => {
   delivered.length = 0;
   const q = await lan('/send', { method: 'POST', body: JSON.stringify({
-    to: 'guest-dan/dan-worker-one', from: 'zakhome/fwagent', intent: 'reply-needed', body: 'which board rev?' }) });
+    to: 'guest-dan/dan~worker-one', from: 'zakhome/fwagent', intent: 'reply-needed', body: 'which board rev?' }) });
   assert.ok(q.ok, JSON.stringify(q));
   const frames = await until(() => delivered.length >= 2 && delivered.slice(), { timeout: 15000, what: 'delivery to the guest session' });
   const content = JSON.parse(frames[1]).message.content;
@@ -68,7 +68,7 @@ test('the guest asks its target and gets the answer', async () => {
     return (messages || []).find((x) => x.body.includes('what does code 7 mean?'));
   }, { timeout: 15000, what: 'the question to reach the LAN agent' });
   assert.ok(m.body.startsWith('[EXTERNAL GUEST'));
-  assert.strictEqual(m.fromAddr, 'guest-dan/dan-worker-one');
+  assert.strictEqual(m.fromAddr, 'guest-dan/dan~worker-one');
   await lan('/ack', { method: 'POST', body: JSON.stringify({ ids: [m.id] }) });
   await lan('/send', { method: 'POST', body: JSON.stringify({ to: m.fromAddr, from: 'zakhome/fwagent', re: m.id, body: 'overvoltage' }) });
   const r = await asking;

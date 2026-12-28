@@ -33,7 +33,7 @@ test('chats stay shut without the password, and a token or guest key never opens
   }
   assert.strictEqual((await me('open', WHO)).status, 423); assert.strictEqual((await me('unlock', { password: 'nope' })).status, 403); assert.strictEqual((await me('say', { ...WHO, text: 'x' })).status, 423);
   for (const b of [base, gbase]) for (const p of ['prompt', 'poll', 'close', 'result']) assert.strictEqual((await req(`/chat/${p}`, {}, { 'X-Mesh-Token': GUEST }, b)).status, 403);
-  assert.strictEqual((await req('/chat/poll', { id: 'x' }, { Cookie: cookie })).status, 403, 'and a browser is not a machine');
+  assert.strictEqual((await req('/chat/poll', { id: 'x' }, { Cookie: cookie })).status, 401, 'and a browser is not a machine');
   assert.strictEqual((await me('unlock', { password: PW })).status, 200);
 });
 

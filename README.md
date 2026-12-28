@@ -362,7 +362,7 @@ elsewhere, make a **guest key** in the dashboard (**guest keys**, top right). A 
 Guest messages arrive marked `EXTERNAL GUEST`. The receiving agent answers questions but won't
 change code, deploy, or touch devices for them, and won't send them secrets or infra details.
 That applies even if its role normally accepts change requests. A guest's sessions are named
-`guest-<id>/<id>-<name>` and never hold a role, so they can't impersonate your agents.
+`guest-<id>/<id>~<name>` and never hold a role, so they can't impersonate your agents or each other.
 
 **Rules and blocks:** each key carries two kinds of limit, both editable on the guest keys page
 (editing needs your password):
@@ -430,6 +430,11 @@ Read this before putting it anywhere but a trusted network.
 - **Chats are open to whoever has your office password.** A token holder cannot read or answer them, but could
   pose as a machine and show you a false question, because all machines share one token.
 - **The phone entrance is built to be published; have it reviewed first.** It ignores the token, guest keys and logins.
+  It has two doors. `MESH_APP_PORT` is for your home network and can pair a phone. `MESH_APP_OUT_PORT` cannot pair:
+  it is the only one a tunnel should point at.
+- **Changing a password** (`claude-mesh user passwd`) signs out every browser that used it, and phones paired with it have
+  to be paired again. Removing an account does the same. Guest keys and feeds that account made keep working until you revoke them.
+- **A signed-in browser can read lists, not act as a machine.** Sending, registering and collecting mail always need the token.
 - **A file sent with `--file` is as private as a message, no more.** Agents are not shown it, but
   the registry's operator can read it, and so could a token holder who drains the receiver's queue.
 - Sends are rate-limited (10/min to one peer, 20/min overall) so an agent loop

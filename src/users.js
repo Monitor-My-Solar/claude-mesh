@@ -8,13 +8,17 @@
  */
 const fs = require('fs');
 const path = require('path');
-const { scryptSync, randomBytes, timingSafeEqual, randomUUID } = require('crypto');
+const { scryptSync, randomBytes, timingSafeEqual, randomUUID, createHash } = require('crypto');
 
 const FILE = process.env.MESH_USERS || '/var/lib/claude-mesh/users.json';
 const N = 16384, r = 8, p = 1, KEYLEN = 64;
 
 function load() {
-  try { return JSON.parse(fs.readFileSync(FILE, 'utf8')); } catch { return { users: [] }; }
+  let raw; try { raw = fs.readFileSync(FILE, 'utf8'); } catch (e) { if (e.code === 'ENOENT') return { users: [] }; throw new Error(`the account file cannot be read: ${e.message}`); }
+  // A damaged file must never look like "no accounts yet": that would let anyone set up the first one.
+  let d; try { d = JSON.parse(raw); } catch { throw new Error(`the account file ${FILE} is damaged`); }
+  if (!Array.isArray(d?.users)) throw new Error(`the account file ${FILE} is damaged`);
+  return d;
 }
 
 function save(db) {
@@ -59,7 +63,9 @@ function create(username, password, { role = 'viewer' } = {}) {
 function authenticate(username, password) {
   const db = load();
   const u = db.users.find((x) => x.username === String(username || '').trim().toLowerCase());
-  if (!u || typeof password !== 'string') return null;
+  if (typeof password !== 'string') return null;
+  // Same work for a name that does not exist, so the time taken does not say which names do.
+  if (!u) { verify(password, 'no such account', ''); return null; }
   return verify(password, u.salt, u.key) ? { id: u.id, username: u.username, role: u.role } : null;
 }
 
@@ -80,4 +86,13 @@ function setPassword(username, password) {
   save(db);
 }
 
-module.exports = { list, count, create, authenticate, remove, setPassword, FILE };
+/**
+ * Changes when the password does, and is '' once the account is gone. Browser
+ * sessions and phones remember it, so both end with the password they came from.
+ */
+function stamp(username) {
+  const u = load().users.find((x) => x.username === String(username || '').toLowerCase());
+  return u ? createHash('sha256').update(`${u.id}:${u.salt}:${u.key}`).digest('hex').slice(0, 32) : '';
+}
+
+module.exports = { stamp, list, count, create, authenticate, remove, setPassword, FILE };

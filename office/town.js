@@ -342,7 +342,7 @@
   const short = (a) => (a ? a.split('/').slice(1).join('/') || a : 'someone');
   const ago = (ts) => { const s = Math.max(0, Math.round((Date.now() - ts) / 1000)); return s < 10 ? 'just now' : s < 90 ? `${s}s ago` : s < 5400 ? `${Math.round(s / 60)} min ago` : s < 172800 ? `${Math.round(s / 3600)} h ago` : `${Math.round(s / 86400)} days ago`; };
   const STATUS = { busy: 'Working', idle: 'Idle, asleep', shell: 'At a shell', waiting: 'Waiting for you' };
-  const doing = (p) => STATUS[p.status] || (p.status ? p.status : 'Online, no status reported');
+  const doing = (p) => (Object.hasOwn(STATUS, p.status) && STATUS[p.status]) || (p.status ? p.status : 'Online, no status reported');
   function banner() {
     const b = $('banner'); let s = '';
     if (town.ready && !town.online) s = `Lost contact with the mesh: ${town.error || 'no answer'}. Showing the last known picture.`;

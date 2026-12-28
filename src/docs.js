@@ -26,6 +26,7 @@ const MAX_HISTORY = 20;   // also how far back a concurrent edit can still be me
 
 /** "MMS/Push Rollout.md" -> "mms/push-rollout"; '' if nothing usable is left. */
 function slugName(v) {
+  if (String(v ?? '').length > 300) return '';        // before any pattern sees it
   const parts = String(v ?? '').trim().toLowerCase().replace(/\.md$/, '')
     .split('/')
     .map((s) => s.replace(/[^a-z0-9._-]+/g, '-').replace(/^[-.]+|[-.]+$/g, ''))
@@ -152,10 +153,11 @@ function createStore(dir) {
     append(rawName, text, by) {
       const name = slugName(rawName);
       if (!name) return err(400, 'bad doc name - use letters, digits, - _ . and / (e.g. mms/push-plan)');
+      if (String(text ?? '').length > MAX_DOC) return err(413, `doc would exceed ${MAX_DOC} bytes`);
       const prev = index.get(name);
       const cur = prev ? fs.readFileSync(file(name), 'utf8') : '';
       const stamp = `<!-- ${by || 'unknown'} @ ${new Date().toISOString()} -->`;
-      const add = `${cur && !cur.endsWith('\n') ? '\n' : ''}${cur ? '\n' : ''}${stamp}\n${String(text ?? '').replace(/\s+$/, '')}\n`;
+      const add = `${cur && !cur.endsWith('\n') ? '\n' : ''}${cur ? '\n' : ''}${stamp}\n${String(text ?? '').trimEnd()}\n`;
       const body = cur + add;
       if (Buffer.byteLength(body) > MAX_DOC) return err(413, `doc would exceed ${MAX_DOC} bytes`);
       if (!prev && index.size >= MAX_DOCS) return err(507, `doc store full (${MAX_DOCS} docs) - remove old ones`);
@@ -166,6 +168,8 @@ function createStore(dir) {
     section(rawName, heading, text, by) {
       const name = slugName(rawName);
       if (!name) return err(400, 'bad doc name - use letters, digits, - _ . and / (e.g. mms/push-plan)');
+      if (String(text ?? '').length > MAX_DOC) return err(413, `doc would exceed ${MAX_DOC} bytes`);
+      if (String(heading || '').length > 300) return err(400, 'that heading is too long');
       if (!String(heading || '').replace(/^#+/, '').trim()) return err(400, 'section needs --heading "<title>"');
       const prev = index.get(name);
       if (!prev && index.size >= MAX_DOCS) return err(507, `doc store full (${MAX_DOCS} docs) - remove old ones`);

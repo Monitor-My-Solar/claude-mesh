@@ -38,8 +38,11 @@ const GUEST_ROUTES = new Set([
   'POST /register', 'POST /deregister', 'POST /ack', 'POST /send',
   'POST /docs/put', 'POST /docs/append', 'POST /docs/section', 'POST /docs/sub', 'POST /docs/unsub',
 ]);
+/** What the pages of a signed-in browser read without the machine token. */
+const BROWSER_READS = new Set(['/peers', '/health', '/roles', '/docs', '/docs/view', '/docs/subs', '/approvals', '/pins', '/activity', '/queue']);
 const GUEST_HOUR_MAX = Number(process.env.MESH_GUEST_HOUR_MAX || 60);   // sends + doc writes per guest per hour
-const GUEST_MAX_SESSIONS = 10;
+const GUEST_SMALL_MAX = Number(process.env.MESH_GUEST_SMALL_MAX || 240);  // new session names + doc subscriptions per guest per hour
+const GUEST_MAX_SESSIONS = 10, GUEST_MAX_SUBS = 100, GUEST_MAX_DOCS = 100, GUEST_MAX_WAITS = 24, GUEST_MAX_BODIES = 4, GUEST_MAX_QUEUED = 10;
 /**
  * Stamped into the body of every guest message by the registry itself, so the
  * recipient is warned even when its relay is too old to print the header line.
@@ -58,6 +61,31 @@ const GUEST_NOTICE = (g) =>
 
 /** A sender-controlled header field as one plain line (see relay envelopeFor). */
 const oneLine = (v, max) => String(v ?? '').replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, ' ').trim().slice(0, max);
+
+/** Letters that show as nothing, or turn the text round. Never wanted in a name or a status. */
+const UNSEEN = /[\u00ad\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufe00-\ufe0f\ufeff\ufff9-\ufffb]/g;
+const flat = (v, max) => (typeof v === 'string' || typeof v === 'number' ? oneLine(String(v).slice(0, max * 4).replace(UNSEEN, ''), max) : '');
+/** What a machine says about one session, as plain short text. Whatever else was sent goes no further. */
+function sessionFields(d) {
+  const raw = (v, max) => (typeof v === 'string' ? v.slice(0, max) : '');
+  let route = d.route && typeof d.route === 'object' && !Array.isArray(d.route)
+    ? Object.fromEntries(Object.entries(d.route).slice(0, 8).filter(([, v]) => ['string', 'number', 'boolean'].includes(typeof v)).map(([k, v]) => [k.slice(0, 40), typeof v === 'string' ? v.slice(0, 1000) : v])) : null;
+  if (!route && d.socket) route = { socket: raw(d.socket, 1000), token: raw(d.token, 1000) };
+  const pid = typeof d.pid === 'number' || typeof d.pid === 'string' ? Number(d.pid) : 0;
+  return {
+    group: (flat(d.group, 80) || 'default').toLowerCase(), host: flat(d.host, 120), cwd: flat(d.cwd, 400),
+    socket: raw(d.socket, 1000), relay: flat(d.relay, 120).toLowerCase(), token: raw(d.token, 1000), sessionId: flat(d.sessionId, 120),
+    status: typeof d.status === 'string' && /^[a-z][a-z-]{0,19}$/.test(d.status) ? d.status : '',
+    named: !!d.named, version: flat(d.version, 60),
+    // Which agent this session is, and how its own relay reaches it.
+    kind: typeof d.kind === 'string' && /^[a-z][a-z0-9-]{0,19}$/.test(d.kind) ? d.kind : 'claude',
+    route, pid: Number.isInteger(pid) && pid > 0 ? pid : null,
+  };
+}
+/** Nested further than anything real is: JSON that deep can be read but not written back, and state would stop saving. */
+const tooDeep = (v, left = 40) => !!v && typeof v === 'object' && (left <= 0 || Object.values(v).some((x) => tooDeep(x, left - 1)));
+/** Text for an agent, without the control characters no message needs (a NUL cannot even be delivered). */
+const plainText = (v) => String(v || '').replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]+/g, '');
 
 /** Only ever redirect after login to one of our own pages. */
 function safeNext(v) {
@@ -93,6 +121,9 @@ const STATE_FILE = process.env.MESH_STATE || '/var/lib/claude-mesh/state.json';
  */
 function resolveTarget(peers, to, toGroup, roles) {
   if (peers.has(to)) return { name: to };
+  // An address from before 0.15.5, when a guest's session was "<id>-<name>".
+  const old = /^guest-([^/]+)\/(.+)$/.exec(to);
+  if (old && old[2].startsWith(`${old[1]}-`)) { const n = `${old[1]}~${old[2].slice(old[1].length + 1)}`; if (peers.get(n)?.guest === old[1]) return { name: n }; }
 
   const all = [...peers.values()];
   // Groups are stored lowercased at /register, but senders build their own
@@ -173,7 +204,7 @@ const MAX_BODY  = Number(process.env.MESH_MAX_BODY  || 16_384);
 // is not just noise - it burns the recipient's context and tokens.
 // How long a relay has to acknowledge a message before it is handed out again.
 const ACK_TIMEOUT_MS = Number(process.env.MESH_ACK_TIMEOUT_MS || 60_000);
-const MAX_ATTEMPTS   = Number(process.env.MESH_MAX_ATTEMPTS || 5);
+const MAX_ATTEMPTS   = Number(process.env.MESH_MAX_ATTEMPTS || 20);
 const ACTIVITY_MAX   = Number(process.env.MESH_ACTIVITY_MAX || 1000);
 const RATE_WINDOW_MS = Number(process.env.MESH_RATE_WINDOW_MS || 60_000);
 const RATE_MAX       = Number(process.env.MESH_RATE_MAX       || 20);
@@ -221,7 +252,7 @@ function createRegistry({ token = process.env.MESH_TOKEN || '', allowInsecure = 
   const pwFails = new Map(); // key -> [timestamps]
   const PW_MAX = 5, PW_WINDOW = 15 * 60_000;
   const pwLocked = (...keys) => keys.some((k) => (pwFails.get(k) || []).filter((t) => Date.now() - t < PW_WINDOW).length >= PW_MAX);
-  const pwFail = (...keys) => { for (const k of keys) pwFails.set(k, [...(pwFails.get(k) || []).filter((t) => Date.now() - t < PW_WINDOW), Date.now()]); };
+  const pwFail = (...keys) => { if (pwFails.size > 5000) for (const k of pwFails.keys()) if (!pwLocked(k)) pwFails.delete(k); for (const k of keys) pwFails.set(k, [...(pwFails.get(k) || []).filter((t) => Date.now() - t < PW_WINDOW), Date.now()]); };
   const HELD_TTL_MS = 24 * 3600_000;
   // Who messaged whom, newest last: metadata only, NEVER the text. Read by
   // `claude-mesh log` and anything that draws the mesh. Bounded, and `seq`
@@ -239,7 +270,7 @@ function createRegistry({ token = process.env.MESH_TOKEN || '', allowInsecure = 
   };
   const addrOf = (name) => { const p = peers.get(name); return p ? `${p.group}/${p.name}` : name; };
   // Guests: scoped keys for people outside the LAN (see guests.js).
-  const guests = G.createGuests(process.env.MESH_GUESTS || path.join(path.dirname(STATE_FILE), 'guests.json'));
+  const guests = G.createGuests(process.env.MESH_GUESTS || path.join(path.dirname(STATE_FILE), 'guests.json'), { taken: (d) => docs.list(d).length > 0 });
   const guestSent = new Map();    // msg id a guest sent -> {gid, ts}: only that guest may /await it
   const guestInbound = new Map(); // msg id delivered TO a guest -> {gid, from, ts}: the guest may reply to `from`
   const guestHits = new Map();    // gid -> [timestamps] of sends and doc writes
@@ -248,6 +279,17 @@ function createRegistry({ token = process.env.MESH_TOKEN || '', allowInsecure = 
     if (t.length >= GUEST_HOUR_MAX) { guestHits.set(g.id, t); return false; }
     t.push(Date.now()); guestHits.set(g.id, t); return true;
   };
+  // The small calls (new session names, doc subscriptions) are counted too: each one leaves something behind.
+  const guestSmall = new Map();
+  const guestSmallBudget = (g) => { const t = (guestSmall.get(g.id) || []).filter((x) => Date.now() - x < 3600_000); if (t.length < GUEST_SMALL_MAX) t.push(Date.now()); else { guestSmall.set(g.id, t); return false; } guestSmall.set(g.id, t); return true; };
+  // What one guest may have going on at once, so a key cannot fill the memory with half-done calls.
+  const guestOpen = new Map();    // "gid:kind" -> how many now
+  const guestSlot = (g, kind, max, res) => { const k = `${g.id}:${kind}`, n = guestOpen.get(k) || 0; if (n >= max) return false; guestOpen.set(k, n + 1); res.once('close', () => { const m = guestOpen.get(k) - 1; if (m > 0) guestOpen.set(k, m); else guestOpen.delete(k); }); return true; };
+  const guestSpent = (g) => (guestHits.get(g.id) || []).filter((x) => Date.now() - x < 3600_000).length >= GUEST_HOUR_MAX;
+  const waitingGuest = new Map(); // msg id a guest is waiting on right now -> its gid
+  /** The guest who would read an answer to message `re`, whoever it is addressed to. */
+  const guestReading = (re) => (re ? guestSent.get(re)?.gid || waitingGuest.get(re) : undefined);
+  const guestSubs = (g) => docSubs.count(`session:${G.prefixOf(g)}`);
   /** Whether guest g may message registry session `name` (re: the message it answers). */
   const guestMayReach = (g, name, re) => {
     const p = peers.get(name);
@@ -255,7 +297,8 @@ function createRegistry({ token = process.env.MESH_TOKEN || '', allowInsecure = 
     if (p.guest) return p.guest === g.id;
     if (g.target.includes('/') ? `${p.group}/${p.name}`.toLowerCase() === g.target : p.role?.role === g.target) return true;
     const ib = re && guestInbound.get(re);
-    return !!(ib && ib.gid === g.id && ib.from === name);
+    // The chat that wrote to the guest, not whoever has that name later.
+    return !!(ib && ib.gid === g.id && ib.from === name && (!ib.session || ib.session === p.sessionId));
   };
   const guestRefusal = (g) => {
     const live = [...peers.values()].some((p) => !p.guest && guestMayReach(g, p.name));
@@ -279,6 +322,12 @@ function createRegistry({ token = process.env.MESH_TOKEN || '', allowInsecure = 
   };
   const dropGuestSessions = (gid) => {
     for (const [n, p] of peers) if (p.guest === gid) { peers.delete(n); bank.delete(n); }
+    // What they sent and nobody has read yet goes with the key.
+    for (const [n, q] of bank) { const keep = q.filter((m) => m.guest?.id !== gid); if (keep.length) bank.set(n, keep); else bank.delete(n); }
+    for (const [id, r] of inflight) if (r.msg.guest?.id === gid) inflight.delete(id);
+    for (const [id, m] of replies) if (m.guest?.id === gid || guestSent.get(id)?.gid === gid) replies.delete(id);
+    for (const mp of [guestSent, guestInbound]) for (const [id, v] of mp) if (v.gid === gid) mp.delete(id);
+    docSubs.forget(`session:${G.prefixOf({ id: gid })}`);
     persist();
   };
 
@@ -351,7 +400,9 @@ function createRegistry({ token = process.env.MESH_TOKEN || '', allowInsecure = 
     if (name) enqueue({ to: name, from: 'mesh approvals', fromAddr: '', intent: 'approval', body });
   };
   // Pub/sub: writers and --doc recipients are pinged when a doc changes.
-  const docSubs = createDocSubs({ peers, resolve: resolveAddr, enqueue, persist: () => persist() });
+  const docSubs = createDocSubs({ peers, resolve: resolveAddr, enqueue, persist: () => persist(),
+    // A guest hears only about its own folder, and only what its rules let out.
+    may: (name, doc, text) => { const g = peers.get(name)?.guest && guests.get(peers.get(name).guest); return !peers.get(name)?.guest || !!(guests.active(g) && G.docAllowed(g, doc) && !guestBlock(g.id, text)); } });
 
   // The pin board: work for agents, and finished work for a person.
   const pins = createPins({ peers, roles, enqueue, persist: () => persist(),
@@ -401,9 +452,19 @@ function createRegistry({ token = process.env.MESH_TOKEN || '', allowInsecure = 
     for (const p of d.peers || []) {
       // Only restore peers that were fresh when we stopped; the relays will
       // re-register anything still alive within a cycle anyway.
-      if (p.seen > cutoff) { peers.set(p.name, p); kept++; }
+      // A guest named the way it was before 0.15.5 comes back under its new name by itself.
+      if (p.seen > cutoff && !(p.guest && !p.name.startsWith(G.prefixOf({ id: p.guest })))) { peers.set(p.name, { ...p, ...sessionFields(p) }); kept++; }
     }
     for (const [k, v] of d.roles || []) if (v && v.role) roles.set(k, v);
+    // Guests were "<id>-<name>" before 0.15.5. What was waiting for them moves to the new name.
+    const renamed = new Map((d.peers || []).filter((p) => p?.guest && String(p.name).startsWith(`${p.guest}-`)).map((p) => [p.name, G.nameOf({ id: p.guest }, p.name)]));
+    const now = (n) => renamed.get(n) || n, nowKey = (k) => (String(k).startsWith('session:') ? `session:${now(k.slice(8))}` : k);
+    if (renamed.size) {
+      const s = d.docSubs || {}; s.subs = (s.subs || []).map(([p, v]) => [p, (v || []).map(nowKey)]); s.offline = (s.offline || []).map(([k, v]) => [nowKey(k), v]); s.seen = (s.seen || []).map(([k, v]) => [nowKey(k), v]);
+      s.optOut = (s.optOut || []).map((x) => { const [p, k] = x.split('\0'); return `${p}\0${nowKey(k)}`; });
+      const moved = (m) => (m?.to ? { ...m, to: now(m.to) } : m);
+      d.bank = (d.bank || []).map(([k, v]) => [now(k), Array.isArray(v) ? v.map(moved) : v]); d.inflight = (d.inflight || []).map(([k, r]) => [k, r && { ...r, msg: moved(r.msg) }]);
+    }
     docSubs.restore(d.docSubs);
     pins.restore(d.pins); feeds.restore(d.feeds);
     for (const [k, v] of d.held || []) if (v?.msg) held.set(k, v);
@@ -431,6 +492,7 @@ function createRegistry({ token = process.env.MESH_TOKEN || '', allowInsecure = 
     // An unclaimed area goes a day after its repo stops declaring it.
     for (const [r, v] of roles) if (v.lastSeen < Date.now() - (v.unclaimed ? 1 : 30) * 86_400_000) roles.delete(r);
     // A parked reply nobody collected (its waiter vanished between hops).
+    if (tries.size > 2000) { const on = new Set([...inflight.keys(), ...[...bank.values()].flat().map((m) => m.id)]); for (const id of tries.keys()) if (!on.has(id)) tries.delete(id); }
     for (const [id, m] of replies) if (m.ts < Date.now() - 10 * 60_000) replies.delete(id);
     for (const mp of [guestSent, guestInbound]) for (const [id, v] of mp) if (v.ts < Date.now() - 7 * 86_400_000) mp.delete(id);
     for (const [n, p] of peers) if (p.seen < cutoff) peers.delete(n);
@@ -449,19 +511,26 @@ function createRegistry({ token = process.env.MESH_TOKEN || '', allowInsecure = 
   };
 
   const wake = () => {
-    for (const w of [...waits]) w();
+    for (const w of [...waits]) try { w(); } catch (e) { waits.delete(w); console.error(`[registry] a waiting request failed: ${e.stack || e}`); }
+  };
+
+  const tries = new Map();       // msg id -> times handed out, kept while it goes round
+  const giveUp = (id, rec) => {
+    // The mesh's own word (a decision on a pin or an approval) has no sender to tell: keep trying, once a minute, for a day.
+    if (!rec.msg.fromAddr && Date.now() - rec.msg.ts < 86_400_000) { rec.until = Date.now() + 60_000; inflight.set(id, rec); return; }
+    tries.delete(id); console.log(`dropping ${id} -> ${rec.msg.to} after ${rec.attempts} attempts`);
+    // Never silently: whoever sent it should know it did not arrive. Later, not here: this runs while mail is being handed out.
+    const name = rec.msg.intent !== 'doc-update' && rec.msg.fromAddr && resolveAddr(rec.msg.fromAddr);
+    if (name) setImmediate(() => { try { enqueue({ to: name, from: 'mesh', fromAddr: '', intent: 'undelivered', re: id, body: `Your message ${id} to ${addrOf(rec.msg.to)} was NOT delivered: its machine tried ${rec.attempts} times and could not hand it to that chat. Send it again if it still matters, or tell your user.` }); } catch (e) { console.error(`[registry] ${e.message}`); } });
   };
 
   /** Return un-acked messages to the bank so they are handed out again. */
   function requeueExpired() {
     const cutoff = Date.now() - ACK_TIMEOUT_MS;
     for (const [id, rec] of inflight) {
-      if (rec.sentAt > cutoff) continue;
+      if (rec.until ? rec.until > Date.now() : rec.sentAt > cutoff) continue;
       inflight.delete(id);
-      if (rec.attempts >= MAX_ATTEMPTS) {
-        console.log(`dropping ${id} -> ${rec.msg.to} after ${rec.attempts} attempts`);
-        continue;
-      }
+      if (rec.attempts >= MAX_ATTEMPTS && !(rec.until && !rec.msg.fromAddr)) { giveUp(id, rec); continue; }
       const q = bank.get(rec.msg.to) || [];
       if (q.some((m) => m.id === id)) continue;      // already back
       q.unshift(rec.msg);                            // retry before newer mail
@@ -484,7 +553,7 @@ function createRegistry({ token = process.env.MESH_TOKEN || '', allowInsecure = 
   } });
   const unlocked = new Map();   // browser session -> until when its password counts for chats
   const UNLOCK_MS = Number(process.env.MESH_CHAT_UNLOCK_MS || 15 * 60_000), PUSH_WAIT_MS = Number(process.env.MESH_PUSH_WAIT_MS || 20_000);
-  const devices = createDevices(process.env.MESH_DEVICES || path.join(path.dirname(STATE_FILE), 'devices.json'));
+  const devices = createDevices(process.env.MESH_DEVICES || path.join(path.dirname(STATE_FILE), 'devices.json'), { stamp: users.stamp });
   const office = createOffice({
     asks: () => chat.waiting(),
     peers: () => { prune(); return [...peers.values()]; }, held: () => [...held.values()], roles: () => [...roles.values()],
@@ -502,15 +571,16 @@ function createRegistry({ token = process.env.MESH_TOKEN || '', allowInsecure = 
       res.end(b);
       // Log every request: without this a client that never arrives and a client
       // that is rejected look identical from the server side.
-      const who = req.headers['x-forwarded-for'] || req.socket.remoteAddress || '?';
-      if (!(code === 200 && /^\/(inbox|activity|queue|chat|office\/chat)\b/.test(req.url)))
-        console.log(`${code} ${req.method} ${req.url.split('?')[0]} from ${who}${guest ? ` guest:${guest.id}` : ''}${pub ? ' [guest port]' : ''} (${Date.now() - started}ms)`);
+      const who = oneLine(req.headers['x-forwarded-for'] || req.socket.remoteAddress || '?', 60);
+      if (!(code === 200 && /^\/(inbox|activity|queue|chat|office\/chat)\b/.test(path0)))
+        console.log(`${code} ${req.method} ${oneLine(path0, 120)} from ${who}${guest ? ` guest:${guest.id}` : ''}${pub ? ' [guest port]' : ''} (${Date.now() - started}ms)`);
     };
+    let path0 = String(req.url).split('?')[0];
     const presented = String(req.headers['x-mesh-token'] || '');
     const guest = presented.startsWith('mg_') ? guests.authenticate(presented) : null;
     if (pub && !guest) return reply(401, { error: 'bad guest key' });
     const url0 = new URL(req.url, 'http://localhost');
-    const path0 = url0.pathname;
+    path0 = url0.pathname;
     // The one route that needs no token. Judged on the path that is routed, never on the raw URL: "/join/redeem/../../send" is /send.
     const isRedeem = req.method === 'POST' && path0 === '/join/redeem';
 
@@ -567,7 +637,7 @@ function createRegistry({ token = process.env.MESH_TOKEN || '', allowInsecure = 
       if (req.method === 'POST') {
         const form = await readForm();
         if (path0 === '/setup') {
-          if (!firstRun) return redirect('login');
+          if (!firstRun || users.count()) return redirect('login');      // asked again: someone may have finished it while this form was being sent
           try { users.create(form.username, form.password); }
           catch (e) { return html(200, ui.loginPage({ setup: true, error: e.message })); }
         }
@@ -709,6 +779,7 @@ function createRegistry({ token = process.env.MESH_TOKEN || '', allowInsecure = 
       const chunks = []; let size = 0;
       for await (const c of req) { size += c.length; if (size > 60_000) { reply(413, { error: 'too long' }); return req.destroy(); } chunks.push(c); }
       let d; try { d = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}'); } catch { return reply(400, { error: 'bad json' }); }
+      if (!sess.get(cookies.mesh_sid)) return reply(401, { error: 'signed out' });     // signed out while this was being sent
       const sid = cookies.mesh_sid, op = path0.slice('/office/chat/'.length);
       const wrong = () => {
         if (pwLocked(`u:${who.username}`)) return { status: 429, error: 'Too many wrong passwords. Locked for 15 minutes.' };
@@ -719,7 +790,7 @@ function createRegistry({ token = process.env.MESH_TOKEN || '', allowInsecure = 
       if (op === 'unlock') { const no = wrong(); if (no) return reply(no.status, { error: no.error }); unlocked.set(sid, Date.now() + UNLOCK_MS); return reply(200, { ok: true }); }
       if (!unlocked.has(sid)) return reply(423, { error: 'Enter your password to open chats.' });
       const out = (r) => reply(r.error ? r.status || 500 : 200, r.error ? { error: r.error } : r);
-      if (op === 'open') { const r = await chat.page(d.who, d); return out(r.error ? r : { ...r, prompts: chat.prompts(d.who), status: chat.status(d.who) }); }
+      if (op === 'open') { const r = await chat.page(d.who, d); if (!sess.get(sid)) return reply(401, { error: 'signed out' }); return out(r.error ? r : { ...r, prompts: chat.prompts(d.who), status: chat.status(d.who) }); }
       if (op === 'prompts') return out({ prompts: chat.prompts(d.who), status: chat.status(d.who) });
       if (op === 'say') { const r = await chat.say(d.who, d.text, who.username); if (!r.error) console.log(`chat: ${who.username} wrote to ${oneLine(d.who, 120)}`); return out(r); }
       if (op === 'answer') {
@@ -791,7 +862,10 @@ function createRegistry({ token = process.env.MESH_TOKEN || '', allowInsecure = 
     }
 
     // --- everything else: a signed-in browser OR the shared token -----------
-    if (!guest && token && !isRedeem && !who && !safeEqual(req.headers['x-mesh-token'], token))
+    // A browser may only look, and only at these: everything that does something, and
+    // everything that hands out mail, routes or a way in, is for machines with the token.
+    const looking = who && req.method === 'GET' && BROWSER_READS.has(path0);
+    if (!guest && token && !isRedeem && !looking && !safeEqual(req.headers['x-mesh-token'], token))
       return reply(401, { error: 'bad token' });
 
     const url = new URL(req.url, 'http://localhost');
@@ -809,6 +883,7 @@ function createRegistry({ token = process.env.MESH_TOKEN || '', allowInsecure = 
       const chunks = []; let size = 0;
       for await (const c of req) { size += c.length; if (size > 1_500_000) { reply(413, { error: 'too large' }); return req.destroy(); } chunks.push(c); }
       let d; try { d = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { return reply(400, { error: 'bad json' }); }
+      if (tooDeep(d, 100)) return reply(400, { error: 'bad json' });
       const r = path0 === '/chat/prompt' ? chat.prompt(d) : path0 === '/chat/poll' ? await chat.poll(String(d.id || ''), CHAT_WAIT_MS, gone) : path0 === '/chat/close' ? chat.close(String(d.id || ''))
         : path0 === '/chat/result' ? chat.result(String(d.id || ''), d.result) : { status: 404, error: 'not found' };
       return res.destroyed ? undefined : reply(r.error ? r.status : 200, r);
@@ -849,11 +924,12 @@ function createRegistry({ token = process.env.MESH_TOKEN || '', allowInsecure = 
       if (op === 'GET get') {
         const f = files.get(id);
         if (f.error) return reply(f.status, { error: f.error });
+        const fileName = encodeURIComponent(f.name);      // here, not in a callback: a name it cannot encode must not stop the registry
         const s = fs.createReadStream(f.path);
         s.on('error', (e) => { console.error('[registry] file read failed:', e.message); res.headersSent ? res.destroy() : reply(500, { error: 'the file could not be read' }); });
         s.on('open', () => {
           res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': f.size, 'Content-Disposition': 'attachment',
-            'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'no-store', 'X-File-Name': encodeURIComponent(f.name), 'X-File-Sha256': f.sha256 });
+            'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'no-store', 'X-File-Name': fileName, 'X-File-Sha256': f.sha256 });
           s.pipe(res);
           console.log(`200 GET /files/get (${f.size} bytes)`);
         });
@@ -868,7 +944,7 @@ function createRegistry({ token = process.env.MESH_TOKEN || '', allowInsecure = 
         prune();
         if (guest) return reply(200, { ok: true, version: require('./version.js').full,
           guest: { id: guest.id, label: guest.label, target: guest.target, docs: guest.docs,
-                   group: G.groupOf(guest), namePrefix: `${guest.id}-`, expires: guest.expires } });
+                   group: G.groupOf(guest), namePrefix: G.prefixOf(guest), expires: guest.expires } });
         return reply(200, { ok: true, peers: peers.size, version: require('./version.js').full });
       }
 
@@ -881,13 +957,15 @@ function createRegistry({ token = process.env.MESH_TOKEN || '', allowInsecure = 
           // Only who it may talk to, and nothing about where they run.
           peers: [...peers.values()]
             .filter((p) => p.guest === guest.id || (!p.guest && guestMayReach(guest, p.name)))
-            .map((p) => ({ name: p.name, group: p.group, status: p.status, kind: p.kind, role: p.role,
+            .map((p) => ({ name: p.name, group: p.group, status: p.status, kind: p.kind,
+                           role: p.role && { role: p.role.role, owns: p.role.owns, askFor: p.role.askFor, autonomy: p.role.autonomy },
                            seen: p.seen, ...(p.guest ? { cwd: p.cwd, guest: p.guest } : {}) })),
         });
         return reply(200, {
           peers: [...peers.values()]
             .filter((p) => !group || p.group === group)
-            .map(({ token, route, ...safe }) => safe),   // routes carry inbox tokens
+            // Routes carry inbox tokens. A guest's folder is words an outsider chose, and nobody needs it.
+            .map(({ token, route, ...safe }) => (safe.guest ? { ...safe, cwd: '' } : safe)),
         });
       }
 
@@ -977,7 +1055,9 @@ function createRegistry({ token = process.env.MESH_TOKEN || '', allowInsecure = 
         const who = guest ? null : q.get('who');
         const keys = who ? docSubs.writerKeys(who) : null;
         if (who && !keys.size) return reply(404, { error: `'${who}' is not a registered session` });
-        return reply(200, { subs: docSubs.list({ key: keys, doc: q.get('name') ? slugName(q.get('name')) : undefined }) });
+        const subs = docSubs.list({ key: keys, doc: q.get('name') ? slugName(q.get('name')) : undefined });
+        // Who else is listening inside is not the guest's business.
+        return reply(200, { subs: guest ? subs.filter((x) => x.key.startsWith(`session:${G.prefixOf(guest)}`)) : subs });
       }
 
       // Shared docs: list, or read one (?name=, optional &v= for history).
@@ -1002,6 +1082,7 @@ function createRegistry({ token = process.env.MESH_TOKEN || '', allowInsecure = 
       if (url.pathname === '/await') {
         const id = q.get('id');
         if (!id) return reply(400, { error: 'id required' });
+        if (guest && !guestSlot(guest, 'wait', GUEST_MAX_WAITS, res)) return reply(429, { error: 'guest limit: too many calls waiting at once' });
         if (guest && guestSent.get(id)?.gid !== guest.id) return reply(403, { error: 'you can only wait for answers to your own messages' });
         const waitMs = Math.min(Number(q.get('wait') || 60), 300) * 1000;
 
@@ -1014,6 +1095,7 @@ function createRegistry({ token = process.env.MESH_TOKEN || '', allowInsecure = 
         if (first) return reply(200, { reply: first });
 
         const onTick = () => {
+          if (guest && !guests.active(guest)) { cleanup(); return reply(401, { error: 'bad guest key' }); }
           const got = take();
           if (!got) return;
           cleanup();
@@ -1026,9 +1108,10 @@ function createRegistry({ token = process.env.MESH_TOKEN || '', allowInsecure = 
           if (!open) return;
           open = false;
           const n = (awaiting.get(id) || 1) - 1;
-          if (n > 0) awaiting.set(id, n); else awaiting.delete(id);
+          if (n > 0) awaiting.set(id, n); else { awaiting.delete(id); waitingGuest.delete(id); }
         };
         awaiting.set(id, (awaiting.get(id) || 0) + 1);
+        if (guest) waitingGuest.set(id, guest.id);
         waits.add(onTick);
         req.on('close', cleanup);
         return;
@@ -1054,6 +1137,7 @@ function createRegistry({ token = process.env.MESH_TOKEN || '', allowInsecure = 
       if (url.pathname === '/inbox') {
         const relay = guest ? G.relayOf(guest) : q.get('relay');
         if (!relay) return reply(400, { error: 'relay required' });
+        if (guest && !guestSlot(guest, 'wait', GUEST_MAX_WAITS, res)) return reply(429, { error: 'guest limit: too many calls waiting at once' });
         const waitMs = Math.min(Number(q.get('wait') || 25), 60) * 1000;
 
         const drain = () => {
@@ -1069,11 +1153,8 @@ function createRegistry({ token = process.env.MESH_TOKEN || '', allowInsecure = 
           // until acked, so a delivery that fails or a relay that dies does
           // not silently lose them.
           for (const m of out) {
-            const prev = inflight.get(m.id);
-            inflight.set(m.id, {
-              msg: m, relay, sentAt: Date.now(),
-              attempts: (prev?.attempts || 0) + 1,
-            });
+            const n = (tries.get(m.id) || 0) + 1; tries.set(m.id, n);
+            inflight.set(m.id, { msg: m, relay, sentAt: Date.now(), attempts: n });
           }
           return out;
         };
@@ -1082,6 +1163,7 @@ function createRegistry({ token = process.env.MESH_TOKEN || '', allowInsecure = 
         if (first.length) return reply(200, { messages: first });
 
         const onTick = () => {
+          if (guest && !guests.active(guest)) { cleanup(); return reply(401, { error: 'bad guest key' }); }
           const got = drain();
           if (!got.length) return;
           cleanup();
@@ -1097,24 +1179,28 @@ function createRegistry({ token = process.env.MESH_TOKEN || '', allowInsecure = 
     }
 
     if (req.method === 'POST') {
-      let raw = '';
+      // Before a byte is read: a guest that is out of budget, or already sending, is told so.
+      if (guest && /^\/docs\/(put|append|section)$/.test(path0) && guestSpent(guest)) { req.resume(); return reply(429, { error: `guest limit: ${GUEST_HOUR_MAX} sends and doc edits per hour` }); }
+      if (guest && !guestSlot(guest, 'body', GUEST_MAX_BODIES, res)) { req.resume(); return reply(429, { error: 'guest limit: too many calls at once' }); }
+      let raw = '', bytes = 0;
       // Decode as one UTF-8 stream: appending raw Buffer chunks split
       // multi-byte characters at chunk boundaries (fatal for big docs).
       req.setEncoding('utf8');
       req.on('data', (c) => {
-        raw += c;
+        raw += c; bytes += Buffer.byteLength(c);
         // Docs carry whole plans; everything else stays small.
-        if (raw.length > (url.pathname.startsWith('/docs/') ? MAX_DOC * 2 + 4096 : MAX_BODY * 2)) req.destroy();
+        if (bytes > (url.pathname.startsWith('/docs/') ? MAX_DOC * 2 + 4096 : MAX_BODY * 4)) req.destroy();
       });
       // This runs outside handle()'s promise, so it needs its own net.
       const safely = (f) => () => { try { f(); } catch (e) { console.error(`[registry] ${req.method} ${path0} failed: ${e.stack || e}`); if (res.headersSent) res.destroy(); else reply(500, { error: 'something went wrong in the registry' }); } };
       req.on('end', safely(() => {
         let d;
         try { d = JSON.parse(raw || '{}'); } catch { return reply(400, { error: 'bad json' }); }
-        if (!d || typeof d !== 'object' || Array.isArray(d)) return reply(400, { error: 'bad json' });
+        if (!d || typeof d !== 'object' || Array.isArray(d) || tooDeep(d)) return reply(400, { error: 'bad json' });
+        if (guest && !guests.active(guest)) return reply(401, { error: 'bad guest key' });      // revoked while this was being sent
 
         if (url.pathname === '/register') {
-          const name = guest ? G.nameOf(guest, d.name) : String(d.name || '').trim();
+          const name = guest ? G.nameOf(guest, d.name) : flat(d.name, 200);
           if (!name) return reply(400, { error: 'name required' });
           const had = peers.get(name);
           // Guests and the LAN never share a name: neither can take over the other's session.
@@ -1123,24 +1209,11 @@ function createRegistry({ token = process.env.MESH_TOKEN || '', allowInsecure = 
           if (guest) {
             if (!had && [...peers.values()].filter((p) => p.guest === guest.id).length >= GUEST_MAX_SESSIONS)
               return reply(429, { error: `a guest key may register at most ${GUEST_MAX_SESSIONS} sessions` });
+            if (!had && !guestSmallBudget(guest)) return reply(429, { error: 'guest limit: too many new sessions this hour' });
             Object.assign(d, { group: G.groupOf(guest), host: G.groupOf(guest), relay: G.relayOf(guest), role: null });
           }
           peers.set(name, {
-            name,
-            group:  String(d.group || 'default').toLowerCase(),
-            host:   d.host   || '',
-            cwd:    d.cwd    || '',
-            socket: d.socket || '',
-            relay:  String(d.relay || '').toLowerCase(),
-            token:  d.token  || '',
-            sessionId: d.sessionId || '',
-            status: d.status || '',
-            named:  !!d.named,
-            version: d.version || '',
-            // Which agent this session is, and how its own relay reaches it.
-            kind:   d.kind || 'claude',
-            route:  d.route || (d.socket ? { socket: d.socket, token: d.token || '' } : null),
-            pid:    d.pid || null,
+            name, ...sessionFields(d),
             role:   normalizeRole(d.role),
             ...(guest ? { guest: guest.id, guestLabel: guest.label } : {}),
             seen:   Date.now(),
@@ -1167,6 +1240,8 @@ function createRegistry({ token = process.env.MESH_TOKEN || '', allowInsecure = 
               if (blocked) return reply(403, blocked);
             }
           }
+          if (guest && docs.get(d.name).error && docs.list(guest.docs).length >= GUEST_MAX_DOCS)
+            return reply(507, { error: `${guest.docs}/ already has ${GUEST_MAX_DOCS} docs, the most a guest folder may hold` });
           const byAddr = guest ? guestFrom(guest, d.from) : (oneLine(d.from, 120) || 'unknown');
           // Shown to everyone the edit notifies: an outside writer is never mistaken for a colleague's agent.
           const by = guest ? `${byAddr} (EXTERNAL GUEST ${oneLine(guest.label, 60)})` : byAddr;
@@ -1190,15 +1265,16 @@ function createRegistry({ token = process.env.MESH_TOKEN || '', allowInsecure = 
           let subscribed = false;
           if (op !== 'rm' && !d.noSub) {
             const key = docSubs.keyFor(byAddr);
-            if (key) {
+            if (key && !(guest && guestSubs(guest) >= GUEST_MAX_SUBS)) {
               const res = docSubs.subscribe(r.meta.name, key, { auto: true });
               subscribed = res === true || docSubs.list({ key: new Set([key]), doc: r.meta.name }).length > 0;
             }
           }
           docSubs.changed(r.meta.name, { prev, body: after, version: r.meta.version, by, byAddr,
-                                         op: r.meta.merged ? 'merged edit' : op, removed: op === 'rm' });
+                                         op: r.meta.merged ? 'merged edit' : op, removed: op === 'rm',
+                                         guest: guest ? { id: guest.id, label: guest.label, notice: GUEST_NOTICE(guest) } : null });
           const notifying = op === 'rm' ? [] : [...docSubs.subscribersOf(r.meta.name).keys()]
-            .filter((k) => !docSubs.writerKeys(byAddr).has(k));
+            .filter((k) => !docSubs.writerKeys(byAddr).has(k) && (!guest || k.startsWith(`session:${G.prefixOf(guest)}`)));
           return reply(200, { ok: true, ...r.meta, subscribed, notifying });
         }
 
@@ -1210,7 +1286,11 @@ function createRegistry({ token = process.env.MESH_TOKEN || '', allowInsecure = 
           const key = docSubs.keyFor(guest ? guestFrom(guest, d.who || d.from) : (d.who || d.from), d.scope);
           if (!key) return reply(404, { error: `'${d.who || d.from}' is not a registered session, so it cannot ` +
                                                'subscribe - run this from inside an agent session' });
-          const res = url.pathname === '/docs/sub' ? docSubs.subscribe(pattern, key) : docSubs.unsubscribe(pattern, key);
+          const outsider = key.startsWith('session:') && guests.get(peers.get(key.slice(8))?.guest);
+          if (outsider && !G.patternAllowed(outsider, pattern)) return reply(403, { error: `guest "${outsider.label}" can only be subscribed to docs under ${outsider.docs}/` });
+          const adding = url.pathname === '/docs/sub';
+          if (guest && (!guestSmallBudget(guest) || (adding && guestSubs(guest) >= GUEST_MAX_SUBS))) return reply(429, { error: 'guest limit: too many doc subscriptions' });
+          const res = adding ? docSubs.subscribe(pattern, key) : docSubs.unsubscribe(pattern, key, { remember: !guest || docSubs.countOut(`session:${G.prefixOf(guest)}`) < GUEST_MAX_SUBS });
           if (res === 'full') return reply(507, { error: `${pattern} already has the maximum number of subscribers` });
           return reply(200, { ok: true, pattern, key, changed: res === true });
         }
@@ -1266,14 +1346,16 @@ function createRegistry({ token = process.env.MESH_TOKEN || '', allowInsecure = 
           const ids = (Array.isArray(d.ids) ? d.ids : []).filter(mine);
           const failed = (Array.isArray(d.failed) ? d.failed : []).filter(mine);
           let acked = 0;
-          for (const id of ids) if (inflight.delete(id)) acked++;
+          for (const id of ids) if (inflight.delete(id)) { acked++; tries.delete(id); }
           // An explicit failure goes back to the bank immediately rather than
           // waiting out the ack timeout.
           for (const id of failed) {
             const rec = inflight.get(id);
             if (!rec) continue;
+            if (rec.attempts >= MAX_ATTEMPTS) { inflight.delete(id); giveUp(id, rec); continue; }
+            // Failing again and again: keep hold of it a little longer each time, so it cannot spin.
+            if (rec.attempts > 1) { rec.until = Date.now() + Math.min(60_000, 1000 * 2 ** rec.attempts); continue; }
             inflight.delete(id);
-            if (rec.attempts >= MAX_ATTEMPTS) continue;
             const q = bank.get(rec.msg.to) || [];
             if (!q.some((m) => m.id === id)) { q.unshift(rec.msg); bank.set(rec.msg.to, q); }
           }
@@ -1283,7 +1365,8 @@ function createRegistry({ token = process.env.MESH_TOKEN || '', allowInsecure = 
 
         if (url.pathname === '/send') {
           const to = oneLine(d.to, 200);
-          const body = String(d.body || '').slice(0, MAX_BODY);
+          const typed = `${String(d.intent || '')}\n${String(d.body || '')}`;       // as sent: a guest's rules look for raw bytes too
+          const body = plainText(d.body).slice(0, MAX_BODY);
           d.from = oneLine(d.from, 120); d.intent = oneLine(d.intent, 40) || undefined; d.re = oneLine(d.re, 60);
           if (!to || !body) return reply(400, { error: 'to and body required' });
           prune();
@@ -1314,11 +1397,13 @@ function createRegistry({ token = process.env.MESH_TOKEN || '', allowInsecure = 
           // asker's own address did not resolve.
           const reId = String(d.re || '');
           if (resolved.error && !sent && reId && awaiting.get(reId)) {
-            const blocked = !guest && guestBlock(guestSent.get(reId)?.gid, body);
+            const blocked = !guest && guestBlock(guestReading(reId), typed);
             if (blocked) return reply(403, blocked);
-            const m = { id: randomUUID().slice(0, 12), to, from: d.from || 'unknown', fromAddr: '',
+            if (guest && !guestBudget(guest)) return reply(429, { error: `guest limit: ${GUEST_HOUR_MAX} sends and doc edits per hour` });
+            const m = { id: randomUUID().slice(0, 12), to, from: guest ? `${d.from} (EXTERNAL GUEST ${oneLine(guest.label, 60)})` : d.from || 'unknown', fromAddr: '',
                         group: d.group || 'default', intent: d.intent || 'inform', re: reId,
-                        priority: 'next', body, ts: Date.now() };
+                        priority: 'next', body: guest ? `${GUEST_NOTICE(guest)}\n\n${body}` : body, ts: Date.now(),
+                        ...(guest ? { guest: { id: guest.id, label: guest.label } } : {}) };
             // `to` did not resolve, so it is sender-typed text: not recorded.
             const hit = resolveTarget(peers, String(d.from || ''), d.group);
             note('message', { ...m, fromAddr: hit.error ? '' : addrOf(hit.name), guest }, '');
@@ -1328,13 +1413,14 @@ function createRegistry({ token = process.env.MESH_TOKEN || '', allowInsecure = 
           if (resolved.error) return reply(guest ? 403 : 404, guest ? guestRefusal(guest) : resolved);
           const target = resolved.name;
           if (guest && !guestMayReach(guest, target, d.re)) return reply(403, guestRefusal(guest));
-          if (!guest) { const blocked = guestBlock(peers.get(target)?.guest, body); if (blocked) return reply(403, blocked); }
+          if (!guest) { const blocked = guestBlock(peers.get(target)?.guest, typed) || guestBlock(guestReading(d.re), typed); if (blocked) return reply(403, blocked); }
           if (guest && !guestBudget(guest)) return reply(429, { error: `guest limit: ${GUEST_HOUR_MAX} sends and doc edits per hour` });
 
           const limited = rateCheck(String(d.from || 'unknown'), target);
           if (limited) return reply(429, { error: limited });
           const qq = bank.get(target) || [];
           if (qq.length >= MAX_BANK) return reply(429, { error: 'recipient bank full' });
+          if (guest && qq.filter((m) => m.guest).length >= GUEST_MAX_QUEUED) return reply(429, { error: 'that agent has not read your earlier messages yet - wait for an answer' });
           // Resolve the sender to a registered address so REPLY is actionable.
           const senderHit = resolveTarget(peers, String(d.from || ''), d.group);
           const msg = {
@@ -1361,7 +1447,7 @@ function createRegistry({ token = process.env.MESH_TOKEN || '', allowInsecure = 
           }
           if (guest) guestSent.set(msg.id, { gid: guest.id, ts: msg.ts });
           const toGuest = peers.get(target)?.guest;
-          if (toGuest && !senderHit.error) guestInbound.set(msg.id, { gid: toGuest, from: senderHit.name, ts: msg.ts });
+          if (toGuest && !senderHit.error) guestInbound.set(msg.id, { gid: toGuest, from: senderHit.name, session: peers.get(senderHit.name)?.sessionId || '', ts: msg.ts });
           // A reply to an `ask` that is still blocked waiting goes to that
           // waiter only. Banking it as well delivered every answer twice: once
           // as the ask's output, and again later as a turn in the asker's
@@ -1411,12 +1497,21 @@ function createRegistry({ token = process.env.MESH_TOKEN || '', allowInsecure = 
     if (res.headersSent) return res.destroy();
     res.writeHead(500, { 'Content-Type': 'application/json' }); res.end('{"error":"something went wrong in the registry"}');
   });
+  // Node starts every call a client writes back to back on one connection. No browser, relay or proxy does that, so from outside more than a few ends the connection.
+  const fewAtATime = (f) => (req, res) => { const s = req.socket; s.meshOpen = (s.meshOpen || 0) + 1; if (s.meshOpen > 4) return s.destroy(); res.once('close', () => { s.meshOpen--; }); return f(req, res); };
+  const outside = { connectionsCheckingInterval: 5_000 };
   const server = http.createServer(serve(false));
   // Internet-facing guest listener: start it only where a tunnel points at it.
-  server.guestServer = http.createServer(serve(true));
+  server.guestServer = http.createServer(outside, fewAtATime(serve(true)));
   // The phone app's entrance: paired phones only. Start it only where something points at it.
   const app = createApp({ devices, chat, pin: (id) => { const p = pins.get(id); return p && pins.view(p, true); }, home: () => { const o = office.state(); return { now: Date.now(), agents: o.peers.filter((p) => !p.guest).map(({ addr, name, group, kind, status, role, repo, quiet }) => ({ addr, name, group, kind, status, role, repo, quiet })), asks: o.asks, held: o.held, pins: o.pins }; } });
-  server.appServer = http.createServer((req, res) => app(req, res).catch((e) => { console.error(`[registry] app request failed: ${e.message}`); res.destroy(); }));
+  const door = (home) => { const f = app({ home }); return http.createServer(outside, fewAtATime((req, res) => f(req, res).catch((e) => { console.error(`[registry] app request failed: ${e.message}`); res.destroy(); }))); };
+  server.appServer = door(true);
+  // The same, for phones that are out: point the tunnel HERE. It cannot pair.
+  server.appOutServer = door(false);
+  // Strangers can reach these: nobody holds a connection open for long without saying something.
+  for (const s of [server.appServer, server.appOutServer]) Object.assign(s, { requestTimeout: 15_000, headersTimeout: 10_000, maxConnections: 200 });
+  Object.assign(server.guestServer, { requestTimeout: 60_000, headersTimeout: 15_000, maxConnections: 150 });
   return server;
 }
 
@@ -1430,6 +1525,8 @@ if (require.main === module) {
     console.log(`claude-mesh guest listener ${process.env.MESH_GUEST_BIND || host}:${gport} (guest keys only)`));
   const aport = Number(process.env.MESH_APP_PORT || 0);
   if (aport) server.appServer.listen(aport, process.env.MESH_APP_BIND || host, () => console.log(`claude-mesh app listener ${process.env.MESH_APP_BIND || host}:${aport} (paired phones only)`));
+  const oport = Number(process.env.MESH_APP_OUT_PORT || 0);
+  if (oport) server.appOutServer.listen(oport, process.env.MESH_APP_BIND || host, () => console.log(`claude-mesh app listener for outside ${process.env.MESH_APP_BIND || host}:${oport} (paired phones only, no pairing)`));
 }
 
 module.exports = { createRegistry };
