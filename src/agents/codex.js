@@ -10,7 +10,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { execFile, execFileSync } = require('child_process');
+const { execFile, execFileSync, spawnSync } = require('child_process');
 const { readRole } = require('../role.js');
 
 const KIND = 'codex';
@@ -34,12 +34,38 @@ function bin() {
   catch { return ''; }
 }
 
+/**
+ * Which of these lock files a process really holds, or null when this machine
+ * cannot tell. A Codex that is killed, or a reboot, leaves its lock files behind.
+ */
+function heldLocks(files) {
+  if (process.platform === 'linux') {
+    try {
+      // Matched on the inode alone: the device shown differs on btrfs and overlays.
+      const held = new Set(fs.readFileSync('/proc/locks', 'utf8').split('\n')
+        .filter((l) => !l.includes('->'))          // '->' is a process still waiting for a lock
+        .map((l) => l.match(/ [0-9a-f]+:[0-9a-f]+:(\d+) /)?.[1]).filter(Boolean));
+      return new Set(files.filter((f) => { try { return held.has(String(fs.statSync(f, { bigint: true }).ino)); } catch { return false; } }));
+    } catch {}
+  }
+  // macOS has no /proc: ask which of them a process has open.
+  for (const lsof of ['/usr/sbin/lsof', '/usr/bin/lsof']) {
+    if (!fs.existsSync(lsof)) continue;
+    const r = spawnSync(lsof, ['-w', '-F', 'n', '--', ...files], { encoding: 'utf8', timeout: 5000 });
+    // It exits 1 when any one file is not open, so only a crash or a complaint means "cannot tell".
+    if (r.error || r.signal || r.status > 1 || (r.status === 1 && r.stderr.trim())) return null;
+    const open = new Set(r.stdout.split('\n').filter((l) => l[0] === 'n').map((l) => path.basename(l.slice(1))));
+    return new Set(files.filter((f) => open.has(path.basename(f))));
+  }
+  return null;
+}
+
 /** Thread ids Codex currently holds a writer lock on: its liveness signal. */
 function liveThreadIds() {
   try {
-    return new Set(fs.readdirSync(LOCKS)
-      .filter((f) => f.endsWith('.lock'))
-      .map((f) => f.replace(/\.lock$/, '')));
+    const files = fs.readdirSync(LOCKS).filter((f) => f.endsWith('.lock') && !f.startsWith('.')).map((f) => path.join(LOCKS, f));
+    if (!files.length) return new Set();
+    return new Set([...(heldLocks(files) || files)].map((f) => path.basename(f, '.lock')));
   } catch { return new Set(); }
 }
 
@@ -124,4 +150,4 @@ function send({ route, body }) {
   });
 }
 
-module.exports = { KIND, sessions, canDeliver, send, bin, HOME };
+module.exports = { KIND, liveThreadIds, sessions, canDeliver, send, bin, HOME };
