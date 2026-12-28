@@ -509,9 +509,10 @@ function createRegistry({ token = process.env.MESH_TOKEN || '', allowInsecure = 
     const presented = String(req.headers['x-mesh-token'] || '');
     const guest = presented.startsWith('mg_') ? guests.authenticate(presented) : null;
     if (pub && !guest) return reply(401, { error: 'bad guest key' });
-    const isRedeem = req.method === 'POST' && req.url.startsWith('/join/redeem');
     const url0 = new URL(req.url, 'http://localhost');
     const path0 = url0.pathname;
+    // The one route that needs no token. Judged on the path that is routed, never on the raw URL: "/join/redeem/../../send" is /send.
+    const isRedeem = req.method === 'POST' && path0 === '/join/redeem';
 
     // Two ways in: machines present the shared token; browsers sign in and get
     // a session cookie, so no credential ever sits in a URL or browser history.
@@ -1105,9 +1106,12 @@ function createRegistry({ token = process.env.MESH_TOKEN || '', allowInsecure = 
         // Docs carry whole plans; everything else stays small.
         if (raw.length > (url.pathname.startsWith('/docs/') ? MAX_DOC * 2 + 4096 : MAX_BODY * 2)) req.destroy();
       });
-      req.on('end', () => {
+      // This runs outside handle()'s promise, so it needs its own net.
+      const safely = (f) => () => { try { f(); } catch (e) { console.error(`[registry] ${req.method} ${path0} failed: ${e.stack || e}`); if (res.headersSent) res.destroy(); else reply(500, { error: 'something went wrong in the registry' }); } };
+      req.on('end', safely(() => {
         let d;
         try { d = JSON.parse(raw || '{}'); } catch { return reply(400, { error: 'bad json' }); }
+        if (!d || typeof d !== 'object' || Array.isArray(d)) return reply(400, { error: 'bad json' });
 
         if (url.pathname === '/register') {
           const name = guest ? G.nameOf(guest, d.name) : String(d.name || '').trim();
@@ -1395,7 +1399,7 @@ function createRegistry({ token = process.env.MESH_TOKEN || '', allowInsecure = 
                               delivered: toWaiter ? 'waiter' : 'inbox' });
         }
         return reply(404, { error: 'not found' });
-      });
+      }));
       return;
     }
     return reply(405, { error: 'method not allowed' });

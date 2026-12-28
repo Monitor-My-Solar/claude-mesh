@@ -36,6 +36,14 @@ test('rejects a bad token', async () => {
   assert.strictEqual(r.status, 401);
 });
 
+test('the join path opens nothing else, and a body that is not an object stops nothing', async () => {
+  const raw = (p, body) => new Promise((resolve) => { const s = require('net').connect(Number(base.split(':').pop()), '127.0.0.1'); let o = ''; s.on('data', (d) => { o += d; }); s.on('close', () => resolve(Number(o.split(' ')[1]) || 0)); s.write(`POST ${p} HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: ${body.length}\r\n\r\n${body}`); });
+  for (const to of ['send', 'register', 'join/create', 'docs/put', 'pins/add', 'deregister']) for (const p of [`/join/redeem/../../${to}`, `/join/redeem/%2e%2e/%2e%2e/${to}`, `/join/redeem/..%2f..%2f${to}`, `/join/redeem/../../${to}?x=/join/redeem`, `/join/redeemx/../../${to}`, `/join/redeem\\..\\..\\${to}`])
+    assert.strictEqual(await raw(p, '{}'), 401, p);
+  for (const b of ['null', '1', '"x"', '[]', 'true']) assert.strictEqual(await raw('/join/redeem', b), 400, b);
+  assert.strictEqual((await api('/health')).status, 200, 'still up');
+});
+
 test('accepts the shared token', async () => {
   const r = await api('/health');
   assert.strictEqual(r.status, 200);
