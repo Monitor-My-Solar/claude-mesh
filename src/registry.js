@@ -1411,7 +1411,7 @@ function createRegistry({ token = process.env.MESH_TOKEN || '', allowInsecure = 
   // Internet-facing guest listener: start it only where a tunnel points at it.
   server.guestServer = http.createServer(serve(true));
   // The phone app's entrance: paired phones only. Start it only where something points at it.
-  const app = createApp({ devices, chat, home: () => { const o = office.state(); return { now: Date.now(), agents: o.peers.filter((p) => !p.guest).map(({ addr, name, group, kind, status, role, repo, quiet }) => ({ addr, name, group, kind, status, role, repo, quiet })), asks: o.asks, held: o.held, pins: o.pins }; } });
+  const app = createApp({ devices, chat, pin: (id) => { const p = pins.get(id); return p && pins.view(p, true); }, home: () => { const o = office.state(); return { now: Date.now(), agents: o.peers.filter((p) => !p.guest).map(({ addr, name, group, kind, status, role, repo, quiet }) => ({ addr, name, group, kind, status, role, repo, quiet })), asks: o.asks, held: o.held, pins: o.pins }; } });
   server.appServer = http.createServer((req, res) => app(req, res).catch((e) => { console.error(`[registry] app request failed: ${e.message}`); res.destroy(); }));
   return server;
 }

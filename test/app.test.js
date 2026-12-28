@@ -80,7 +80,8 @@ test('a phone sees the agents; replayed, altered, misdirected or late requests a
   const w = A.wrap('home', {}); assert.strictEqual((await A.send('home', w)).status, 200); assert.strictEqual((await A.send('home', w)).status, 401, 'replay');
   const t = A.wrap('home', {}); t.body[0] ^= 1; assert.strictEqual((await A.send('home', t)).status, 401); assert.strictEqual((await A.send('unpair', A.wrap('home', {}))).status, 401, 'another path');
   const o = A.wrap('home', {}); o.headers['X-Mesh-Device'] = B.cred.device; assert.strictEqual((await A.send('home', o)).status, 401);
-  const late = await A.call('home', {}, { time: Date.now() - 200_000 }); assert.strictEqual(late.status, 409); assert.ok(Math.abs(late.now - Date.now()) < 5000);
+  const late = await A.call('home', {}, { time: Date.now() - 200_000 }); assert.strictEqual(late.status, 409); assert.strictEqual(late.code, 'clock');
+  const made = await machine('/pins/add', { title: 'Fix it', body: 'the whole text', to: 'box', from: 'box/w' }), one = made.pin?.id || made.id; const full = await A.call('pin', { id: one }); assert.strictEqual(full.title, 'Fix it', JSON.stringify([made, full])); assert.ok(full.body.includes('the whole text')); assert.ok(h.pins && Array.isArray(h.pins)); assert.strictEqual((await A.call('pin', { id: 'P999' })).status, 404); assert.ok(Math.abs(late.now - Date.now()) < 5000);
 });
 
 test('allowing needs this phone\'s signature, over what was shown, once and soon', async () => {

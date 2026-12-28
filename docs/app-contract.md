@@ -37,12 +37,13 @@ Body: AES-256-GCM ciphertext with the 16-byte tag on the end.
 The answer has its own `X-Mesh-Nonce`. Same scheme with info `claude-mesh registry to app` and additional data `claude-mesh-app-v1\n<the nonce YOU sent>\n<HTTP status>`. Errors are encrypted too: `{error, now}`; show `error` as it is.
 
 - 401 with a plain body: this phone is not recognised (removed, or never paired). Offer to pair again.
-- 409 "the clock on this phone is wrong": more than 2 minutes out. Use `now` as an offset and retry once.
+- 409 with `code: "clock"` (from 0.15.2): this phone is more than 2 minutes out. Use `now` as an offset and retry once.
 - An answer that does not decrypt is not from the mesh. Show nothing from it.
 
 ## Operations
 
-- **home** `{}` → `{now, agents: [{addr, name, group, kind, status, role, repo, quiet}], asks: [{addr, kind, ts}], held, pins}`
+- **home** `{}` → `{now, agents: [{addr, name, group, kind, status, role, repo, quiet}], asks: [{addr, kind, ts}], held: [{id, from, to, ts}], pins: [{id, title, state, to, holder, high, ts, by, lead?}]}`. `held` are messages waiting for the user's approval in the office; `pins` are the unfinished ones, `state` is new, open, claimed or review
+- **pin** `{id}` → one pin in full, with `body`, `result` and `log` (from 0.15.2). Reading only: approving is done in the office for now
 - **chat** `{agent, before?, known?}` → `{items: [{who: "you"|"agent"|"tool"|"mesh", text, tool?, from?, ts, cut?}], before, size, status, prompts}`. Pass `before` back for older items (0 means the start). Pass `size` back as `known`; `{same: true}` means nothing new. Poll every 4 s while the screen is open, not in the background.
   - each of `prompts`: `{id, kind: "allow"|"question"|"look", ts, answered, shown}`. **`shown` is a JSON string.** Parse it for display (`{tool, input}`) and keep the original string for hashing. Show ALL of `input` for an allow, not only `command`. `look` can only be answered at its terminal.
 - **prepare** → `{nonce, expires, sign}`, good for 2 minutes and one use:
@@ -50,8 +51,9 @@ The answer has its own `X-Mesh-Nonce`. Same scheme with info `claude-mesh regist
   - `{action: "answer", prompt, picks: [{pick: [option numbers from 0], other: "typed"}]}`, one entry per question; exactly one choice unless `multiSelect`
   - `{action: "say", agent, text}` (up to 8000 characters)
   - `{action: "deny", prompt, note}`
-- **act** `{nonce, signature}` → `{ok: true}`. The registry does what was prepared, whatever else is sent. 410: too late or no longer open; refresh.
+- **act** `{nonce, signature}` → `{ok: true}`. The registry does what was prepared, whatever else is sent. 410: too late or no longer open; refresh. If the connection drops during `act` it may have worked: never repeat it by itself, reload the chat first.
 - **deny** `{prompt}` → a plain no, unsigned. With a `note` it is refused: a reason instructs the agent, so it is signed.
+- Lengths: a message over 8000 characters is refused; a reason is cut at 1000 and a typed `other` at 2000, so limit the fields or the hash will not match. "Trimmed" is JavaScript `trim()`.
 - **push** `{token, topic, environment: "production"|"sandbox"}` → send on every start and when it changes; `{}` turns alerts off. Debug builds are sandbox; ad hoc builds are production.
 - **unpair** `{}` → removes this phone; then delete both secrets.
 

@@ -9,7 +9,7 @@
  */
 const MAX_BODY = 64_000;
 
-function createApp({ devices, chat, home, log = console.log }) {
+function createApp({ devices, chat, home, pin, log = console.log }) {
   const misses = new Map();          // address -> [times]: wrong pairing codes
   const from = (req) => String(req.headers['x-real-ip'] || req.socket.remoteAddress || '');
   const recent = (ip) => { const t = (misses.get(ip) || []).filter((x) => Date.now() - x < 10 * 60_000); if (t.length) misses.set(ip, t); else misses.delete(ip); return t.length; };
@@ -19,6 +19,7 @@ function createApp({ devices, chat, home, log = console.log }) {
 
   const OPS = {
     home: () => home(),
+    pin: (d) => pin(String(d.id || '')) || { status: 404, error: 'no such pin' },
     async chat(d, dev) {
       const r = await chat.page(d.agent, { before: d.before, known: d.known }); if (r.error) return r;
       return { ...r, status: chat.status(d.agent), prompts: chat.prompts(d.agent).map(shown) };
@@ -63,7 +64,7 @@ function createApp({ devices, chat, home, log = console.log }) {
     }
     const q = devices.open(pathname, req.headers, raw); if (!q.device) return send(q.status, { error: q.error });
     let r; try { r = q.error ? q : await OPS[op](q.body, q.device); } catch (e) { console.error(`[registry] app ${op} failed: ${e.stack}`); r = { status: 500, error: 'something went wrong in the registry' }; }
-    const code = r.error ? r.status || 500 : 200, [nonce, body] = devices.seal(q.device, q.nonce, code, r.error ? { error: r.error, now: Date.now() } : r);
+    const code = r.error ? r.status || 500 : 200, [nonce, body] = devices.seal(q.device, q.nonce, code, r.error ? { error: r.error, now: Date.now(), ...(r.code ? { code: r.code } : {}) } : r);
     res.writeHead(code, { 'Content-Type': 'application/octet-stream', 'Content-Length': body.length, 'Cache-Control': 'no-store', 'X-Mesh-Nonce': nonce }); res.end(body);
   };
 }

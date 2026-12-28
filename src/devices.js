@@ -67,7 +67,7 @@ function createDevices(file) {
       const iv = Buffer.from(nonce, 'hex'), aad = Buffer.from(`claude-mesh-app-v1\n${pathname}\n${d.id}\n${time}\n${nonce}`); let body;
       try { const c = createDecipheriv('aes-256-gcm', keys(d).up, iv, { authTagLength: 16 }); c.setAAD(aad); c.setAuthTag(raw.subarray(raw.length - 16)); body = JSON.parse(Buffer.concat([c.update(raw.subarray(0, raw.length - 16)), c.final()]).toString('utf8')); } catch { return no; }
       // Only a genuine request gets a useful answer about the clock.
-      if (Math.abs(Date.now() - time) > SKEW_MS) return { ...fail(409, 'the clock on this phone is wrong'), device: d, nonce };
+      if (Math.abs(Date.now() - time) > SKEW_MS) return { ...fail(409, 'the clock on this phone is wrong'), code: 'clock', device: d, nonce };
       if (nonces.has(`${d.id}:${nonce}`)) return no; nonces.set(`${d.id}:${nonce}`, Date.now() + 2 * SKEW_MS + 1000);
       if (Date.now() - d.seen > 60_000) { d.seen = Date.now(); save(); }
       return { device: d, nonce, body: body && typeof body === 'object' ? body : {} };
