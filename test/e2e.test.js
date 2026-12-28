@@ -94,12 +94,14 @@ test('the REPLY line names an address that actually resolves', async () => {
   }
 });
 
+let dropped = 0;
 test('a session that disappears is deregistered', async () => {
   fs.rmSync(path.join(sessionsDir, `${PID}.json`));
   await until(async () => {
     const { peers } = await api('/peers');
     return !peers.some((p) => p.name === 'worker-one');
   }, { timeout: 25000, interval: 1000, what: 'the ended session to be removed' });
+  assert.ok(dropped >= 2, 'the first sign-off was dropped and tried again');
 });
 
 (async () => {
@@ -110,7 +112,14 @@ test('a session that disappears is deregistered', async () => {
   const { createRegistry } = require('../src/registry.js');
   server = createRegistry().listen(0, '127.0.0.1');
   await new Promise((r) => server.once('listening', r));
-  base = `http://127.0.0.1:${server.address().port}`;
+  // In front of it, a line that drops the first sign-off of a chat: the relay has to try again.
+  const http = require('http'), front = http.createServer((q, s) => {
+    if (q.url === '/deregister' && !dropped++) return q.socket.destroy();
+    const u = http.request({ port: server.address().port, host: '127.0.0.1', path: q.url, method: q.method, headers: q.headers }, (r) => { s.writeHead(r.statusCode, r.headers); r.pipe(s); });
+    u.on('error', () => s.destroy()); s.on('close', () => u.destroy()); q.pipe(u);
+  });
+  await new Promise((r) => front.listen(0, '127.0.0.1', r)); front.unref();
+  base = `http://127.0.0.1:${front.address().port}`;
 
   fs.mkdirSync(socksDir, { recursive: true });
   const fake = net.createServer((sock) => {

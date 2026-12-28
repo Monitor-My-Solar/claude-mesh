@@ -54,9 +54,10 @@ async function refreshLocal() {
   // Deregister sessions that have gone away, so the roster reflects reality
   // rather than waiting out the registry's staleness window.
   for (const gone of [...lastSeenLocal].filter((n) => !names.has(n))) {
-    await api('/deregister', { method: 'POST', body: JSON.stringify({ name: gone }) })
-      .then(() => console.log(`[relay] deregistered ${gone} (session ended)`))
-      .catch(() => {});
+    // A dropped connection must not leave an ended chat on the roster: once more now, then every round until it is taken.
+    const off = () => api('/deregister', { method: 'POST', body: JSON.stringify({ name: gone }) });
+    try { await off().catch((e) => { if (/-> 4\d\d/.test(e.message)) throw e; return off(); }); console.log(`[relay] deregistered ${gone} (session ended)`); }
+    catch (e) { console.error(`[relay] could not deregister ${gone}: ${e.message}`); if (!/-> 4\d\d/.test(e.message)) continue; }
     lastSeenLocal.delete(gone);
   }
 
