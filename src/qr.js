@@ -41,7 +41,17 @@ function matrix(text) {
   return best.q;
 }
 const framed = (text) => { const q = matrix(text), w = q.length + 8, blank = () => Array(w).fill(0); return [...Array.from({ length: 4 }, blank), ...q.map((r) => [0, 0, 0, 0, ...r, 0, 0, 0, 0]), ...Array.from({ length: 4 }, blank)]; };
-/** For a terminal: two rows per line, always black on white whatever its colours are. */
-function terminal(text) { const q = framed(text), out = []; for (let r = 0; r < q.length; r += 2) out.push(`\x1b[38;5;16;48;5;231m${q[r].map((x, c) => ' ▀▄█'[x + 2 * (q[r + 1]?.[c] || 0)]).join('')}\x1b[0m`); return out.join('\n'); }
+/**
+ * For a terminal, always black on white whatever its colours are. Many leave a
+ * gap between lines, and only a cell's background reaches into it. So with room
+ * to spare every module is plain background; otherwise two rows share a line,
+ * and the characters are used only where the two differ.
+ */
+function terminal(text, { rows = 0, columns = 0 } = {}) {
+  const q = framed(text), paint = (fg, bg) => `\x1b[38;5;${fg ? 16 : 231};48;5;${bg ? 16 : 231}m`, out = [];
+  if (rows >= q.length + 6 && columns >= q.length * 2) return q.map((r) => `${r.map((x) => `${paint(x, x)}  `).join('')}\x1b[0m`).join('\n');
+  for (let r = 0; r < q.length; r += 2) out.push(`${q[r].map((x, c) => { const low = q[r + 1]?.[c] || 0; return `${paint(low, x)}${x === low ? ' ' : '▄'}`; }).join('')}\x1b[0m`);
+  return out.join('\n');
+}
 function svg(text) { const q = framed(text); return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${q.length} ${q.length}" width="260" height="260" role="img" aria-label="QR code to pair a phone" shape-rendering="crispEdges"><rect width="100%" height="100%" fill="#fff"/><path fill="#000" d="${q.flatMap((row, r) => row.flatMap((x, c) => (x ? [`M${c} ${r}h1v1h-1z`] : []))).join('')}"/></svg>`; }
 module.exports = { matrix, terminal, svg };

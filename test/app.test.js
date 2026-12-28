@@ -67,6 +67,13 @@ test('pairing from a terminal takes the office password, not just the machine to
   assert.match((await phones({ action: 'code', password: PW })).text, /<svg/);
 });
 
+test('the terminal QR code has no characters where a line gap would cut through it', () => {
+  const { terminal, matrix } = require('../src/qr.js'), T = 'claudemesh://pair?host=mesh-app.example.dev&code=ABCDE23456', q = matrix(T), at = (r, c) => q[r - 4]?.[c - 4] || 0;
+  const cells = (o) => terminal(T, o).split('\n').map((l) => [...l.matchAll(/38;5;(\d+);48;5;(\d+)m([^\x1b]+)/g)].map((m) => [m[1] === '16' ? 1 : 0, m[2] === '16' ? 1 : 0, m[3]]));
+  const small = cells({ rows: 24, columns: 80 }); assert.ok(small.length <= 23); small.forEach((l, r) => l.forEach(([fg, bg, ch], c) => { assert.strictEqual(bg, at(r * 2, c)); assert.strictEqual(ch === '▄' ? fg : bg, at(r * 2 + 1, c)); assert.strictEqual(ch, fg === bg ? ' ' : '▄'); }));
+  cells({ rows: 60, columns: 120 }).forEach((l, r) => l.forEach(([, bg, ch], c) => { assert.strictEqual(ch, '  '); assert.strictEqual(bg, at(r, c)); }));
+});
+
 test('the entrance knows nothing but the app, and no other key opens it', async () => {
   for (const p of ['/', '/login', '/peers', '/send', '/office/', '/office/live', '/office/chat/open', '/chat/jobs', '/phones', '/docs', '/health', '/app/v1/', '/app/v1/constructor', '/app/v1/__proto__', '/app/v1/../../peers']) for (const h of [{ 'X-Mesh-Token': TOKEN }, { 'X-Mesh-Token': GUEST }, { Cookie: cookie }]) {
     assert.strictEqual((await post(app + p, '{}', h)).status, 404, p); assert.strictEqual((await fetch(app + p, { headers: h, redirect: 'manual' })).status, 404, p);

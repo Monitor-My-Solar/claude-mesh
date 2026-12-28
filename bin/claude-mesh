@@ -1060,7 +1060,7 @@ async function main() {
     try {
       const username = await ask('Office name: '), password = await ask('Office password: ', true);
       const r = await post('/pairphone', { username, password });
-      if (r.link) console.log(`\n${require('../src/qr.js').terminal(r.link)}\n\nPoint your phone's camera at this, on your home network. Or type this into the app: ${r.code}`);
+      if (r.link) console.log(`\n${require('../src/qr.js').terminal(r.link, process.stdout)}\n\nPoint your phone's camera at this, on your home network. Or type this into the app: ${r.code}`);
       else console.log(`\nType this into the app, on your home network: ${r.code}`);
       console.log('It works once, for 10 minutes. Waiting for the phone... (Ctrl+C to stop waiting)');
       for (;;) {
