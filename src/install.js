@@ -246,11 +246,14 @@ WantedBy=default.target
 function applyService() {
   const r = installService();
   const { execSync } = require('child_process');
-  const ran = [];
+  const ran = [], env = { ...process.env };
+  // Under su, sudo, cron or some agents this is missing, and systemctl --user then cannot find the user's services.
+  if (r.platform === 'linux' && !env.XDG_RUNTIME_DIR) env.XDG_RUNTIME_DIR = `/run/user/${process.getuid()}`;
   for (const cmd of r.reload || []) {
-    try { execSync(cmd, { stdio: 'ignore' }); ran.push(cmd); }
-    catch { /* report below rather than failing the whole install */ }
+    try { execSync(cmd, { stdio: ['ignore', 'ignore', 'pipe'], env }); ran.push(cmd); }
+    catch (e) { console.error(`claude-mesh: "${cmd}" failed: ${String(e.stderr || e.message).trim().split('\n')[0]}`); }
   }
+  if (ran.length !== (r.reload || []).length) console.error(`claude-mesh: THE RELAY WAS NOT RESTARTED, so this machine is still running the old version. In a normal terminal, as this user, run:\n  ${r.reload.join('\n  ')}`);
   return { ...r, ran, ok: ran.length === (r.reload || []).length };
 }
 

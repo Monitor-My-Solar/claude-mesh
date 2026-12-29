@@ -50,5 +50,7 @@ module.exports = {
   version,
   sha,
   full: sha ? `${version}+${sha}` : version,
+  /** The same, as it is on disk now: an update replaces the files under a running program. */
+  read: () => { const v = pkgVersion(), s = gitSha(); return s ? `${v}+${s}` : v; },
   root: ROOT,
 };

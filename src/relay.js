@@ -325,6 +325,14 @@ async function syncPins() {
   fs.writeFileSync(tmp, JSON.stringify({ at: Date.now(), sessions }), { mode: 0o600 }); fs.renameSync(tmp, PINS_FILE);
 }
 
+/** Has the code on disk been a different version for two rounds? Then an update could not restart us. Only where something starts us again. */
+let onDisk = '';
+function replaced() {
+  if (process.env.SYSTEMD_EXEC_PID !== String(process.pid) && process.env.XPC_SERVICE_NAME !== 'dev.claude-mesh.relay') return false;
+  const now = VERSION.read(), was = onDisk; onDisk = now;
+  return now !== VERSION.full && now === was && !now.startsWith('0.0.0');
+}
+
 async function main() {
   console.log(`[relay] ${RELAY_ID} -> ${REGISTRY} (group ${GROUP})`);
   await refreshLocal();
@@ -335,6 +343,7 @@ async function main() {
   // routes we deliver to. Running only announce() left every relay registering
   // once at startup and then ageing into staleness forever.
   setInterval(() => {
+    if (replaced()) { console.log('[relay] this install was updated: restarting'); process.exit(0); }
     refreshLocal().then(announce).then(syncPins).catch((e) => console.error('[relay] refresh failed:', e.message));
   }, 15_000);
   chatLoop();
@@ -355,4 +364,4 @@ async function main() {
 }
 
 if (require.main === module) main();
-module.exports = { main, announce, pump, sessionName, envelopeFor, syncPins, chatJob, fromUser };
+module.exports = { main, announce, pump, sessionName, envelopeFor, syncPins, chatJob, fromUser, replaced };
