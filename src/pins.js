@@ -35,6 +35,8 @@ const OFFER_MS  = Number(process.env.MESH_PIN_OFFER_MS  || 10 * MIN);   // unans
 const BUSY_MS   = Number(process.env.MESH_PIN_BUSY_MS   || 15 * MIN);   // everyone busy this long: tell one anyway
 const GRACE_MS  = Number(process.env.MESH_PIN_GRACE_MS  || 10 * MIN);   // holder gone (rename, restart) before its pin goes back
 const REMIND_MS = Number(process.env.MESH_PIN_REMIND_MS || 30 * MIN);   // holder idle on a claimed pin: remind it once
+const LATE_MS   = Number(process.env.MESH_PIN_LATE_MS   || 8 * 60 * MIN);  // no word on a claimed pin for this long: ask its holder, and again after as long
+const LATE_MAX  = 3;                     // asked this often without a word: tell the team's leader and stop
 const CYCLE_MS  = Number(process.env.MESH_PIN_CYCLE_MS  || 6 * 60 * MIN);  // nobody took it: agents already asked may be asked again
 const SINCE = [0, 10, 0];                // the first version whose CLI has `pin`: older ones could be woken but could not claim
 const LEAD_SINCE = [0, 16, 0];           // the first version that can prove which agent is calling
@@ -192,6 +194,7 @@ function createPins({ peers, roles, enqueue, persist, record, onUser = () => {} 
       } else if (withLead(pin)) { if (now - (pin.leadTold || 0) > LEAD_MS && tellLead(pin)) changed = true;
       } else if (LIVE.has(pin.state) === false && now - pin.updated > KEEP_MS) { pins.delete(pin.id); changed = true; }
     }
+    if (askLate(now)) changed = true;
     const open = [...pins.values()].filter((p) => p.state === 'open').sort((a, b) => b.high - a.high || a.created - b.created);
     for (const pin of open) {
       if (pin.offers.some((o) => now - o.ts < OFFER_MS && find(o))) continue;           // someone is deciding
@@ -203,6 +206,34 @@ function createPins({ peers, roles, enqueue, persist, record, onUser = () => {} 
       if (p) { offer(pin, p); changed = true; }
     }
     if (changed) persist();
+  }
+  /** Work held for hours without a word. One message per agent, however many pins it holds; any note on a pin starts its clock again. */
+  function askLate(now) {
+    const by = new Map(), asked = (pin) => (pin.late && pin.late.ts > pin.updated ? pin.late : { n: 0, ts: pin.updated });
+    for (const pin of pins.values()) {
+      const p = pin.state === 'claimed' && find(pin.holder); if (!p || now - pin.updated <= LATE_MS || asked(pin).n >= LATE_MAX) continue;
+      if (!by.has(p)) by.set(p, []); by.get(p).push(pin);
+    }
+    let any = false;
+    for (const [p, list] of by) {
+      if (p.status === 'waiting' || !list.some((pin) => now - asked(pin).ts > LATE_MS)) continue;       // at a question for its user: that comes first
+      any = true; list.sort((a, b) => b.high - a.high || a.updated - b.updated);
+      const row = (pin) => `  ${pin.id}  ${pin.high ? 'HIGH  ' : ''}no word for ${span(now - pin.updated)}`;
+      tell(p, null, [`You hold ${list.length === 1 ? 'a pin' : `${list.length} pins`} without any word for more than ${span(LATE_MS)}:`, ...list.slice(0, 15).map(row), ...(list.length > 15 ? [`  and ${list.length - 15} more`] : []), '',
+        'For each one, do what is true:', '  still on it, or waiting for something:  claude-mesh pin note <id> --body "<where it stands, and what or whom it waits for>"',
+        '  finished:                               claude-mesh pin submit <id> --body "<what you did and how you checked it>"', '  not going to do it:                     claude-mesh pin release <id> --body "<why>"', '',
+        'Read one in full: claude-mesh pin show <id>. This is a reminder, not an approval: what needed your user\'s yes still does. Finish what you are doing first.'].join('\n'));
+      const up = new Map();
+      for (const pin of list) {
+        const had = asked(pin), due = now - had.ts > LATE_MS, n = had.n + (due ? 1 : 0); pin.late = { n, ts: now }; if (!due) continue;      // listed along with another: its own turn starts over, and does not count
+        record('pin-late', pin, '', addr(p));
+        const t = n >= LATE_MAX && ((pin.team && teams.get(pin.team)) || teamOf(p)), l = t && leaders(t).filter((x) => x !== p && leads(t, x) && current(x, LEAD_SINCE)).sort((a, b) => b.seen - a.seen)[0];
+        if (l) { if (!up.has(l)) up.set(l, []); up.get(l).push(pin); }
+      }
+      for (const [l, pinsOf] of up) tell(l, null, [`${addr(p)}, in a team you lead, was asked ${LATE_MAX} times about ${pinsOf.length === 1 ? 'this pin' : 'these pins'} and said nothing:`, ...pinsOf.map(row), '',
+        'Ask it, give the pin to someone else, or close it if it is no longer needed: claude-mesh pin assign | close      (see: claude-mesh help pins)', 'The mesh will not ask it again until there is a new note.'].join('\n'));
+    }
+    return any;
   }
   /** Tell every session in a team its place, once: when the team is made, and later when one starts or takes the role. */
   function placeAll() {

@@ -128,6 +128,7 @@ claude-mesh pin release P12 --body "why"                      # not for me after
 
 - An idle agent is messaged about a pin at once, one agent at a time. If you are busy, a hook mentions it: finish your current task first.
 - Only one agent can hold a pin. If yours is refused as already taken, leave it.
+- A pin you hold without a word for 8 hours: the mesh asks you where it stands, three times at most, then tells your team's leader. `pin note` starts the clock again; say what it is waiting for.
 - A pin from another agent asks you to investigate and propose. Do not merge, deploy, release or touch production for it.
 - After `pin submit`, stop and wait. Your user approves it or sends it back with a note, and you get a message either way.
 - Say plainly in the submission what you checked and what you did not.

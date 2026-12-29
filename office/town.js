@@ -371,7 +371,7 @@
     const f = $('feednote'); f.hidden = town.feed !== false || demo;
     f.textContent = '';
     const say = { message: (e) => `${short(e.from)} wrote to ${e.to ? short(e.to) : 'whoever asked'}`, held: (e) => (e.to === e.from ? `${short(e.from)} asked for your approval` : `${short(e.from)} asked to message ${short(e.to)}`), approved: (e) => (e.to === e.from ? `You approved what ${short(e.from)} asked` : `You approved ${short(e.from)} to ${short(e.to)}`), rejected: (e) => (e.to === e.from ? `You rejected what ${short(e.from)} asked` : `You rejected ${short(e.from)} to ${short(e.to)}`), doc: (e) => `${short(e.from)} edited ${e.doc}`,
-      pin: (e) => `${e.from ? short(e.from) : 'You'} pinned something`, 'pin-new': () => 'A new report came in', 'pin-claim': (e) => `${short(e.from)} took a pin`, 'pin-review': (e) => `${short(e.from)} handed in work to review`, 'pin-lead': (e) => `${short(e.from)} handed in work to its leader` };
+      pin: (e) => `${e.from ? short(e.from) : 'You'} pinned something`, 'pin-new': () => 'A new report came in', 'pin-claim': (e) => `${short(e.from)} took a pin`, 'pin-late': (e) => `${short(e.to)} was asked about a pin it has held for hours`, 'pin-review': (e) => `${short(e.from)} handed in work to review`, 'pin-lead': (e) => `${short(e.from)} handed in work to its leader` };
     const items = events.slice(-30).reverse().filter((e) => say[e.type]).map((e) => row(say[e.type](e), (e.demo ? 'Practice, ' : e.reply ? 'Reply, ' : '') + ago(e.ts), () => (e.type === 'doc' && !e.demo ? window.Library.open(e.doc) : find(e.from))));
     fill($('feed'), items.length ? items : [el('li', 'Nothing yet.')]); residents(); if (selected) card();
   }
