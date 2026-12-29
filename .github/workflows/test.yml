@@ -11,8 +11,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # The floor the installer enforces, and current.
-        node: ['18', '22']
+        # 20 is what the registry server still runs; the installer asks for 22.
+        node: ['20', '22', '24', '26']
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -20,6 +20,17 @@ jobs:
           node-version: ${{ matrix.node }}
       # No dependencies to install: the suite is stdlib only.
       - run: npm test
+
+  node18:
+    # One look at why a sign-off test fails now and then on Node 18, no longer supported.
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '18'
+      - run: for i in 1 2 3 4 5 6; do (node test/e2e.test.js > $i.log 2>&1 || touch failed) & done; wait; grep -hv '^200 GET /peers' *.log; test ! -e failed
 
   install:
     # The install path broke repeatedly in real use, so exercise it for real

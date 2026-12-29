@@ -19,7 +19,7 @@
     "url": "git+https://github.com/Monitor-My-Solar/claude-mesh.git"
   },
   "engines": {
-    "node": ">=18"
+    "node": ">=22"
   },
   "license": "MIT",
   "private": true

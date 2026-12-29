@@ -76,7 +76,7 @@ development, or `--ref v0.1.0` to pin an exact version. Non-interactive:
 curl -fsSL .../install.sh | bash -s -- --registry https://mesh.example.com --token <token>
 ```
 
-Requires Node 18+ and git. macOS and Linux. Codex support is installed
+Requires Node 22+ and git. macOS and Linux. Codex support is installed
 automatically when `~/.codex` exists; Codex trusts hooks by hash, so it may ask
 you to re-trust the mesh hooks after an update.
 

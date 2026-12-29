@@ -75,11 +75,11 @@ done
 printf '\n  %sclaude-mesh%s %sinter-agent messaging for Claude Code%s\n\n' "$B" "$R" "$DIM" "$R" 
 
 command -v git  >/dev/null 2>&1 || die "git is required"
-command -v node >/dev/null 2>&1 || die "node 18+ is required (https://nodejs.org)"
+command -v node >/dev/null 2>&1 || die "node 22+ is required (https://nodejs.org)"
 
 NODE="$(command -v node)"
 NODE_MAJOR="$(node -p 'process.versions.node.split(".")[0]')"
-[ "$NODE_MAJOR" -ge 18 ] || die "node 18+ is required (found $(node --version))"
+[ "$NODE_MAJOR" -ge 22 ] || die "node 22+ is required (found $(node --version))"
 info "node $(node --version)"
 
 # --- fetch ------------------------------------------------------------------

@@ -141,10 +141,15 @@ test('a session that disappears is deregistered', async () => {
       CLAUDE_SESSIONS_DIR: sessionsDir,
       HOME: tmp,
     },
-    stdio: process.env.VERBOSE ? 'inherit' : 'ignore',
+    stdio: ['ignore', 'pipe', 'pipe'],
   });
+  // Shown when something fails, so a failure elsewhere can be explained.
+  const said = [], t0 = Date.now();
+  for (const s of [relay.stdout, relay.stderr]) s.on('data', (d) => { said.push(`+${Date.now() - t0}ms ${d}`); if (process.env.VERBOSE) process.stdout.write(d); });
+  relay.on('exit', (code, sig) => said.push(`+${Date.now() - t0}ms relay ended: ${code ?? sig}\n`));
 
   const failed = await run('end-to-end (registry + relay + session)');
+  if (failed) console.log(`what the relay said (${process.version}, ${dropped} sign-off(s) seen):\n${said.join('')}`);
   relay.kill();
   fake.close();
   server.close();
