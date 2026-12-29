@@ -100,6 +100,14 @@ test('allowing needs this phone\'s signature, over what was shown, once and soon
   assert.strictEqual((await A.call('act', { nonce: A.last.nonce, signature: A.sign(Buffer.from(A.last.sign, 'base64')) })).status, 410, 'once');
 });
 
+test('what the chat shows for a question names the agent, and is exactly what gets signed', async () => {
+  const id = await ask('allow', { command: 'touch x' }), jobs = fetch(`${base}/chat/jobs?relay=box`, { headers: { 'X-Mesh-Token': TOKEN } }).then((r) => r.json()), page = A.call('chat', { agent: 'box/w' });
+  const j = (await jobs).jobs[0]; assert.strictEqual(j.kind, 'page'); await machine('/chat/result', { id: j.id, result: { items: [], before: 0, size: 0 } });
+  const p = (await page).prompts.find((x) => x.id === id), s = JSON.parse(p.shown); assert.strictEqual(s.agent, 'box/w'); assert.strictEqual(s.cwd, '');
+  const c = await A.call('prepare', { action: 'allow', prompt: id }); assert.ok(Buffer.from(c.sign, 'base64').toString().split('\n').includes(`shown:${sha(p.shown)}`), 'the phone can rebuild what it signs');
+  assert.strictEqual((await A.call('act', { nonce: c.nonce, signature: A.sign(Buffer.from(c.sign, 'base64')) })).status, 200); assert.deepStrictEqual(await got(id), { decision: 'allow' });
+});
+
 test('answers and messages are signed as written; what is sent alongside changes nothing', async () => {
   const Q = { questions: [{ question: 'Red or blue?', options: [{ label: 'Red' }, { label: 'Blue' }] }] }, id = await ask('question', Q, 'AskUserQuestion');
   assert.strictEqual((await A.act({ action: 'allow', prompt: id })).status, 400); const c = await A.call('prepare', { action: 'answer', prompt: id, picks: [{ pick: [1] }] });

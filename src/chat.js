@@ -29,7 +29,8 @@ function createChat({ peers, onPrompt = () => {} }) {
   // A question belongs to the agent that raised it. If its chat now goes by another name, it is dropped, and its hook asks again under the new one.
   const moved = (p) => { const q = bySession(p.session, p.relay); return q && addr(q) !== p.addr; };
   const prune = () => { for (const [id, p] of prompts) if (Date.now() - p.seen > FRESH_MS || moved(p)) { p.wake?.(); prompts.delete(id); } };
-  const view = (p) => ({ id: p.id, tool: p.tool, kind: p.kind, input: p.input, ts: p.ts, answered: !!p.answer });
+  // addr and cwd too: the phone shows them, and signs exactly what it was shown.
+  const view = (p) => ({ id: p.id, addr: p.addr, cwd: p.cwd, tool: p.tool, kind: p.kind, input: p.input, ts: p.ts, answered: !!p.answer });
   const take = (relay) => { const out = []; for (const j of jobs.values()) if (j.relay === relay && !j.lent) { j.lent = true; const { done, lent, relay: _r, ...o } = j; out.push(o); } return out; };
 
   function job(p, kind, data) {
