@@ -275,7 +275,8 @@ function createRegistry({ token = process.env.MESH_TOKEN || '', allowInsecure = 
   // in the dashboard (signed in, password re-entered). Agents hold only the
   // machine token, which cannot approve anything - so a recipient that sees
   // "approved" knows the user really did.
-  const held = new Map();    // msg id -> {msg, origTo, toLabel}
+  // self: an agent asking for its own next step. notice: it only wants to be looked at, so there is nothing to approve.
+  const held = new Map();    // msg id -> {msg, origTo, toLabel, self, notice}
   // Password guessing (login and approve): 5 failures per user or address
   // per 15 minutes, then refuse until the window passes.
   const pwFails = new Map(); // key -> [timestamps]
@@ -461,6 +462,7 @@ function createRegistry({ token = process.env.MESH_TOKEN || '', allowInsecure = 
 
   // The pin board: work for agents, and finished work for a person.
   const pins = createPins({ peers, roles, enqueue, persist: () => persist(),
+    onUser: (pin, from) => callUser({ id: pin.id, kind: 'pin', addr: from, what: 'needs your decision', open: () => pin.state === 'review' }),
     record: (type, pin, from, to) => note(type, { id: pin.id, fromAddr: from, intent: 'pin' }, to) });
   setInterval(() => pins.tick(), Number(process.env.MESH_PIN_TICK_MS || 20_000)).unref();
 
@@ -549,7 +551,7 @@ function createRegistry({ token = process.env.MESH_TOKEN || '', allowInsecure = 
     docSubs.prune();
     for (const [id, h] of held) if (Date.now() - h.msg.ts > HELD_TTL_MS) {
       held.delete(id);
-      tellSender(h, `Your request ${id} to ${h.toLabel} EXPIRED unapproved after 24h and was not delivered. ` +
+      if (!h.notice) tellSender(h, `Your request ${id}${h.self ? '' : ` to ${h.toLabel}`} EXPIRED unapproved after 24h and was not delivered. ` +
                     'If it is still wanted, send it again with --approval and give your user the new link.');
       persist();
     }
@@ -607,14 +609,31 @@ function createRegistry({ token = process.env.MESH_TOKEN || '', allowInsecure = 
   const chat = createChat({ peers, onPrompt: ({ id, kind, addr }) => {
     if (!push.on() || !devices.alerts().length) return;
     // Give someone sitting at the terminal the chance to answer it there first.
-    setTimeout(async () => {
-      const p = chat.get(id); if (!p || p.answer) return;
-      for (const d of devices.alerts()) {
-        const r = await push.send(d.push, { title: `${addr.split('/').slice(1).join('/')} needs you`, category: `MESH_${kind.toUpperCase()}`, prompt: id, agent: addr });
-        if (r.gone) devices.dropPush(d.id, d.push.token); if (r.status !== 200) console.error(`[registry] alert to phone ${d.id} failed: ${r.status} ${r.reason}`);
-      }
-    }, PUSH_WAIT_MS).unref();
+    setTimeout(() => { const p = chat.get(id); if (p && !p.answer) ring({ id, kind, addr, what: 'needs you' }); }, PUSH_WAIT_MS).unref();
   } });
+  /** Alert every paired phone. Says who and what sort of thing, never what it is about. */
+  const ring = async ({ id, kind, addr, what }) => {
+    for (const d of devices.alerts()) {
+      const r = await push.send(d.push, { title: `${addr.split('/').slice(1).join('/')} ${what}`, category: `MESH_${kind.toUpperCase()}`, prompt: id, agent: addr });
+      if (r.gone) devices.dropPush(d.id, d.push.token); if (r.status !== 200) console.error(`[registry] alert to phone ${d.id} failed: ${r.status} ${r.reason}`);
+    }
+  };
+  // Things an agent raises itself, so an agent in a loop must not be able to keep the phone ringing.
+  const rung = new Map();      // agent -> {at: [times], timer, next}
+  const RING_GAP_MS = Number(process.env.MESH_RING_GAP_MS || 60_000), RING_HOUR = 12;
+  /** x: {id, kind, addr, what, open()}. True when a phone is being told, now or within a minute. */
+  const callUser = (x) => {
+    if (!push.on() || !devices.alerts().length) return false;
+    const now = Date.now(); if (rung.size > 1000) for (const [k, r] of rung) if (!r.timer && now - r.at.at(-1) > 3600_000) rung.delete(k);
+    const r = rung.get(x.addr) || { at: [] }; rung.set(x.addr, r); r.at = r.at.filter((t) => now - t < 3600_000);
+    if (r.timer) { r.next = x; return true; }
+    if (r.at.length >= RING_HOUR) return false;
+    const go = (y) => { r.at.push(Date.now()); ring(y).catch((e) => console.error(`[registry] alert failed: ${e.message}`)); };
+    const wait = (r.at.at(-1) || 0) + RING_GAP_MS - now;
+    if (wait <= 0) go(x);
+    else { r.next = x; r.timer = setTimeout(() => { const y = r.next; r.timer = r.next = null; if (y.open()) go(y); }, wait); r.timer.unref(); }
+    return true;
+  };
   const unlocked = new Map();   // browser session -> until when its password counts for chats
   const UNLOCK_MS = Number(process.env.MESH_CHAT_UNLOCK_MS || 15 * 60_000), PUSH_WAIT_MS = Number(process.env.MESH_PUSH_WAIT_MS || 20_000);
   const devices = createDevices(process.env.MESH_DEVICES || path.join(path.dirname(STATE_FILE), 'devices.json'), { stamp: users.stamp });
@@ -728,12 +747,16 @@ function createRegistry({ token = process.env.MESH_TOKEN || '', allowInsecure = 
       const form = await readForm();
       const h = held.get(form.id);
       if (!h) return view(form.id);
+      if (h.notice) {
+        held.delete(form.id); persist();
+        return html(200, ui.approvePage({ h: null, user: who.username, done: 'Done - it is off your list.' }));
+      }
       if (form.decision === 'reject') {
         held.delete(form.id); note('rejected', h.msg, h.toLabel.split(' (role ')[0]); persist();
         console.log(`approval ${form.id} REJECTED by ${who.username}`);
-        tellSender(h, `Your user REJECTED request ${form.id} to ${h.toLabel}; it was not delivered. ` +
-                      'Ask your user what they want instead.');
-        return html(200, ui.approvePage({ h: null, user: who.username, done: `Rejected - ${h.toLabel} will not see it.` }));
+        tellSender(h, h.self ? `Your user REJECTED your request ${form.id}. Do not do it. Ask your user what they want instead.`
+          : `Your user REJECTED request ${form.id} to ${h.toLabel}; it was not delivered. Ask your user what they want instead.`);
+        return html(200, ui.approvePage({ h: null, user: who.username, done: h.self ? `Rejected - ${addrOf(h.msg.to)} is told not to do it.` : `Rejected - ${h.toLabel} will not see it.` }));
       }
       if (pwLocked(`u:${who.username}`))
         return view(form.id, { error: 'Too many wrong passwords - approvals are locked for 15 minutes.' });
@@ -749,16 +772,16 @@ function createRegistry({ token = process.env.MESH_TOKEN || '', allowInsecure = 
       if (!target) return view(form.id, { error: `${h.toLabel} is not online right now, so it was not delivered. ` +
                                                  'It stays waiting here - approve again once it is back.' });
       const at = Date.now();
-      const msg = { ...h.msg, to: target, approved: { by: who.username, at } };
+      const msg = { ...h.msg, to: target, approved: { by: who.username, at }, ...(h.self ? { fromAddr: '' } : {}) };
       put(msg);
       held.delete(form.id);
       note('approved', msg, addrOf(target));
       wake(); persist();
       console.log(`approval ${form.id} APPROVED by ${who.username} -> ${target}`);
-      tellSender(h, `Your user (${who.username}) APPROVED request ${form.id}; it has been delivered to ` +
+      if (!h.self) tellSender(h, `Your user (${who.username}) APPROVED request ${form.id}; it has been delivered to ` +
                     `${addrOf(target)}, marked as user-approved. Answers come back here as usual.`);
       return html(200, ui.approvePage({ h: null, user: who.username,
-        done: `Approved - delivered to ${addrOf(target)} as approved by ${who.username}.` }));
+        done: h.self ? `Approved - ${addrOf(target)} is told that ${who.username} approved it.` : `Approved - delivered to ${addrOf(target)} as approved by ${who.username}.` }));
     }
 
     // --- the boards: signed-in browser only; every decision needs the password,
@@ -1102,7 +1125,7 @@ function createRegistry({ token = process.env.MESH_TOKEN || '', allowInsecure = 
       // Requests waiting for the user's approval (read-only for agents).
       if (url.pathname === '/approvals') {
         return reply(200, { held: [...held.values()].sort((a, b) => a.msg.ts - b.msg.ts).map((h) => ({
-          id: h.msg.id, from: h.msg.fromAddr || h.msg.from, to: h.toLabel, ts: h.msg.ts,
+          id: h.msg.id, from: h.msg.fromAddr || h.msg.from, to: h.toLabel, ts: h.msg.ts, ...(h.notice ? { notice: true } : {}),
           preview: h.msg.body.replace(/\s+/g, ' ').slice(0, 160),
         })) });
       }
@@ -1141,7 +1164,7 @@ function createRegistry({ token = process.env.MESH_TOKEN || '', allowInsecure = 
         const rows = [
           ...[...bank.values()].flat().map(row('queued')),
           ...[...inflight.values()].map((r) => row('delivering')(r.msg)),
-          ...[...held.values()].map((h) => ({ ...row('needs approval')(h.msg), to: h.toLabel })),
+          ...[...held.values()].filter((h) => !h.notice).map((h) => ({ ...row('needs approval')(h.msg), to: h.toLabel })),
         ].sort((a, b) => a.ts - b.ts);
         const me = name && addrOf(name);
         return reply(200, { now: Date.now(),
@@ -1532,7 +1555,7 @@ function createRegistry({ token = process.env.MESH_TOKEN || '', allowInsecure = 
           if (!to || !body) return reply(400, { error: 'to and body required' });
           prune();
           if (guest) {
-            if (d.approval) return reply(403, { error: 'guest keys cannot send approval requests' });
+            if (d.approval || d.attention) return reply(403, { error: 'guest keys cannot send approval requests' });
             if (d.doc && !G.docAllowed(guest, d.doc)) return reply(403, { error: `guest keys can only point at docs under ${guest.docs}/` });
             d.from = guestFrom(guest, d.from); d.group = G.groupOf(guest); d.toGroup = '';
             // A guest may answer only messages that were sent to it.
@@ -1607,6 +1630,14 @@ function createRegistry({ token = process.env.MESH_TOKEN || '', allowInsecure = 
             // Set only by the registry, from the key used: the recipient is told this came from outside.
             ...(guest ? { guest: { id: guest.id, label: guest.label } } : {}),
           };
+          if (d.attention) {
+            // "Look at me": for the user only, so it is never sent to an agent. One at a time from each.
+            if (sent || senderHit.name !== target || !msg.fromAddr) return reply(400, { error: 'run this from inside your agent session, without a file' });
+            for (const [id, h] of held) if (h.notice && h.msg.to === target) held.delete(id);
+            held.set(msg.id, { msg, origTo: to, toLabel: 'you', notice: true }); persist();
+            const pinged = callUser({ id: msg.id, kind: 'attention', addr: msg.fromAddr, what: 'wants your attention', open: () => held.has(msg.id) });
+            return reply(200, { ok: true, id: msg.id, held: true, notice: true, pinged, approve: `approve?id=${msg.id}` });
+          }
           if (sent) {
             const until = files.attach(sent);
             if (!until) return reply(507, { error: 'the registry could not store the file (is its disk full?). Nothing was sent. Tell your user' });
@@ -1629,13 +1660,15 @@ function createRegistry({ token = process.env.MESH_TOKEN || '', allowInsecure = 
             if (toGuest) return reply(400, { error: 'approval requests are for your own agents, not guests' });
             if (!msg.fromAddr) return reply(400, { error: 'an approval request must come from an agent session ' +
               '(the sender is told the outcome) - run it from inside your agent session' });
-            const toLabel = `${addrOf(target)}${resolved.viaRole ? ` (role ${resolved.viaRole})` : ''}`;
+            const self = senderHit.name === target, toLabel = self ? 'itself' : `${addrOf(target)}${resolved.viaRole ? ` (role ${resolved.viaRole})` : ''}`;
+            if (self) msg.intent = 'approval';        // its own request, coming back: there is nobody to reply to
             // An approval of "do what doc X says" covers X as it is NOW.
             if (d.doc) { try { const g = docs.get(d.doc); if (!g.error) msg.docRef = { name: g.meta.name, version: g.meta.version }; } catch {} }
-            held.set(msg.id, { msg, origTo: to, toLabel });
+            held.set(msg.id, { msg, origTo: to, toLabel, ...(self ? { self } : {}) });
             note('held', msg, addrOf(target));
             persist();
-            return reply(200, { ok: true, id: msg.id, held: true, to: addrOf(target),
+            const pinged = callUser({ id: msg.id, kind: 'approval', addr: msg.fromAddr, what: 'needs your approval', open: () => held.has(msg.id) });
+            return reply(200, { ok: true, id: msg.id, held: true, pinged, ...(self ? { self } : {}), to: addrOf(target),
                                 viaRole: resolved.viaRole || undefined, approve: `approve?id=${msg.id}` });
           }
           // Pointing someone at a doc makes them a participant in it.

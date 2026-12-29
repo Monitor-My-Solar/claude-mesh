@@ -84,25 +84,26 @@ function approvePage({ h, user, error = '', done = '' }) {
 <a class="dim" href=".">&larr; office</a>
 <div class="card">
 ${done ? `<h1 class="ok">${escHtml(done)}</h1>` : !h ? '<h1>No such request</h1><p class="dim">It was already decided, or expired.</p>' : `
-  <h1>Approve this request?</h1>
+  ${h.notice ? '<h1>An agent wants your attention</h1><p class="dim">There is nothing to approve here. The agent wrote the text below.</p>' : h.self ? `<h1>May this agent go ahead?</h1>
+  <p class="dim">It wants to do this itself and is waiting. The agent wrote the text below. Your yes covers only that; its permission settings still apply.</p>` : `<h1>Approve this request?</h1>
   <p class="dim">An agent asked to send this on your behalf. If you approve, the recipient is told
   <b>you</b> authorised it (verified by the registry) and can act without stopping to ask you.
-  Its own permission settings still apply.</p>
+  Its own permission settings still apply.</p>`}
   <dl>
     <dt>from</dt><dd>${escHtml(h.msg.fromAddr || h.msg.from)}${h.msg.fromRole ? ` (role ${escHtml(h.msg.fromRole)})` : ''}${h.msg.unverified ? ' <b class="err">Not verified: its machine cannot yet prove who sent this. It needs claude-mesh update.</b>' : ''}</dd>
-    <dt>to</dt><dd>${escHtml(h.toLabel)}</dd>
+    ${h.notice || h.self ? '' : `<dt>to</dt><dd>${escHtml(h.toLabel)}</dd>`}
     <dt>asked</dt><dd>${age} min ago</dd>
     ${h.msg.docRef ? `<dt>shared doc</dt><dd>${escHtml(h.msg.docRef.name)} at v${Number(h.msg.docRef.version)} - you approve that version; <a href="docs/view?name=${encodeURIComponent(h.msg.docRef.name)}&v=${Number(h.msg.docRef.version)}" target="_blank">read it</a></dd>` : ''}
   </dl>
   <pre>${escHtml(h.msg.body)}</pre>
   <form method="POST" action="approve">
     <input type="hidden" name="id" value="${escHtml(h.msg.id)}">
-    <label for="p">your password (${escHtml(user)}) - required to approve</label>
+    ${h.notice ? '<div class="row"><button class="yes" name="decision" value="seen">Done</button></div>' : `<label for="p">your password (${escHtml(user)}) - required to approve</label>
     <input id="p" name="password" type="password" autocomplete="current-password">
     <div class="row">
-      <button class="yes" name="decision" value="approve">Approve &amp; deliver</button>
+      <button class="yes" name="decision" value="approve">${h.self ? 'Approve' : 'Approve &amp; deliver'}</button>
       <button class="no" name="decision" value="reject" formnovalidate>Reject</button>
-    </div>
+    </div>`}
     ${error ? `<div class="err">${escHtml(error)}</div>` : ''}
   </form>`}
 </div></div></body></html>`;

@@ -47,6 +47,21 @@ Status tells you how soon a peer will answer:
 All three are deliverable. Prefer `idle` or `busy` when you need an answer;
 a `waiting` peer is the one likely to leave an `ask` timing out.
 
+## Getting your user's attention or approval
+
+Your user is often not looking at this chat. These alert their phone and put you on their list in the mesh office:
+
+```bash
+claude-mesh ask-user --body "Restart the MMS API on prod to load the new certificate. 10 s outage. Undo: restart with the old one."
+claude-mesh notify-user --body "The test needs the dongle plugged in at the bench"
+```
+
+- **`ask-user` is how you get approval** for a step that needs your user's yes: production, money, deleting data, publishing, or anything they or your settings keep for them. Say what, where, why, and whether it can be undone. Then do not do it until the message marked `USER-APPROVED` arrives. It covers only what you wrote.
+- **`notify-user` is for everything else you need them for**: you are stuck, or need something only they can do. It is not an approval.
+- **Never use a pin for approval.** Pinning, noting and handing in a pin do not alert your user. (A team leader's `pin ask-user` does.)
+- One clear request beats several. Alerts from one agent are at least a minute apart and limited each hour; the command says whether the phone is being alerted.
+- The alert shows only your name and what sort of thing it is. The text is read in the office, so never put secrets in it.
+
 ## The pin board: work for agents, reviewed by your user
 
 Pin work that need not interrupt anyone, or whose agent is offline. A pin says who it
@@ -66,6 +81,7 @@ claude-mesh pin release P12 --body "why"                      # not for me after
 - A pin from another agent asks you to investigate and propose. Do not merge, deploy, release or touch production for it.
 - After `pin submit`, stop and wait. Your user approves it or sends it back with a note, and you get a message either way.
 - Say plainly in the submission what you checked and what you did not.
+- If you lead a team: `pin assign P12 --to MEMBER` also moves a pin another member already has, and `pin close P12 --body "why"` closes work that is no longer needed. Tidy up the board yourself; only what your user pinned, or what waits for them, needs them.
 
 ## Who owns what: roles
 

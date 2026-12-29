@@ -268,7 +268,7 @@
     const on = (states) => (town.pins || []).filter((p) => states.includes(p.state)), wait = on(['open']), rev = on(['new', 'review']).filter((p) => !p.lead);
     for (const [b, list] of [[PINS, wait], [REVIEW, rev]]) list.slice(0, 10).forEach((p, i) => A.note(c, b.x - 48 + (i % 5) * 24, b.y - 76 + Math.floor(i / 5) * 25, 1, p.high ? '#ff9d86' : ['#ffe39a', '#fffdf4', '#bfe0f0'][i % 3]));
     A.sign(c, PINS.x, PINS.y - 116, wait.length ? `Pin board: ${wait.length}` : 'Pin board', 17); A.sign(c, REVIEW.x, REVIEW.y - 116, rev.length ? `Needs you: ${rev.length}` : 'Review', 17, rev.length ? '#ffb38f' : undefined);
-    A.sign(c, DORM.x + 82, DORM.y + 26, 'Bunk room', 20); A.sign(c, YOU.x, YOU.y - 72, 'Your desk', 20); if (town.held.length) A.sign(c, YOU.x, YOU.y - 22, `${town.held.length} to approve`, 18, '#ffb38f');
+    A.sign(c, DORM.x + 82, DORM.y + 26, 'Bunk room', 20); A.sign(c, YOU.x, YOU.y - 72, 'Your desk', 20); if (town.held.length) A.sign(c, YOU.x, YOU.y - 22, `${town.held.length} for you`, 18, '#ffb38f');
     A.sign(c, LIB.x, LIB.y - 122, 'Library', 20); A.sign(c, POST.x, POST.y - 118, 'Post room', 20); if (town.queue) A.sign(c, POST.x + 155, POST.y - 118, `${town.queue} on the way`, 16);
   }
 
@@ -356,7 +356,7 @@
   }
   /** Approvals and pins: the registry's own page, in a window. It asks for the password; the office never sees it. */
   function openDesk(title, url) { const f = $('deskpage'); $('desktitle').textContent = title; f.title = title; f.src = `../${url}`; if (!$('desk').open) $('desk').showModal(); }
-  const openPin = (id) => openDesk('Pin board', `pin?id=${encodeURIComponent(id)}`), openHeld = (h) => openDesk('Approve a message', `approve?id=${encodeURIComponent(h.id)}`);
+  const openPin = (id) => openDesk('Pin board', `pin?id=${encodeURIComponent(id)}`), openHeld = (h) => openDesk(h.notice ? 'An agent wants your attention' : h.self ? 'Approve a step' : 'Approve a message', `approve?id=${encodeURIComponent(h.id)}`);
   $('deskpage').onload = () => { try { $('deskpage').contentDocument.querySelectorAll('a[href="."]').forEach((a) => a.remove()); } catch {} };   // the way back is Close
   const closeDesk = () => { $('desk').close(); }; $('deskclose').onclick = closeDesk; $('desk').addEventListener('close', () => { $('deskpage').src = 'about:blank'; });
   $('desk').addEventListener('click', (e) => { if (e.target === $('desk')) closeDesk(); });
@@ -367,10 +367,10 @@
     const review = (town.pins || []).filter((p) => p.state === 'review' && !p.lead), reports = (town.pins || []).filter((p) => p.state === 'new');
     $('needs').hidden = !waiting.length && !town.held.length && !review.length && !reports.length;
     fill($('needslist'), [...reports.map((p) => row(`New report: ${p.title}`, `${p.id} from ${p.by.replace(/^feed: /, '')}, ${ago(p.ts)}`, () => openPin(p.id))), ...review.map((p) => row(`Review: ${p.title}`, `${p.id} from ${short(p.holder)}, handed in ${ago(p.ts)}`, () => openPin(p.id))), ...waiting.map((p) => { const a = (town.asks || []).find((x) => x.addr === p.addr); return row(`${p.name} is waiting for you`, `On ${p.group}${a ? `, ${a.kind === 'question' ? 'has a question' : a.kind === 'allow' ? 'wants permission' : 'answer at its terminal'}, ${ago(a.ts)}` : ''}`, () => { find(p.addr); window.Chat.open(p.addr); }); }),
-      ...[...town.held].sort((a, b) => b.ts - a.ts).map((h) => row(`Approve: ${short(h.from)} to ${short(h.to)}`, `Asked ${ago(h.ts)}`, () => openHeld(h)))]);
+      ...[...town.held].sort((a, b) => b.ts - a.ts).map((h) => row(h.notice ? `${short(h.from)} wants your attention` : h.self ? `${short(h.from)} needs your approval` : `Approve: ${short(h.from)} to ${short(h.to)}`, `Asked ${ago(h.ts)}`, () => openHeld(h)))]);
     const f = $('feednote'); f.hidden = town.feed !== false || demo;
     f.textContent = '';
-    const say = { message: (e) => `${short(e.from)} wrote to ${e.to ? short(e.to) : 'whoever asked'}`, held: (e) => `${short(e.from)} asked to message ${short(e.to)}`, approved: (e) => `You approved ${short(e.from)} to ${short(e.to)}`, rejected: (e) => `You rejected ${short(e.from)} to ${short(e.to)}`, doc: (e) => `${short(e.from)} edited ${e.doc}`,
+    const say = { message: (e) => `${short(e.from)} wrote to ${e.to ? short(e.to) : 'whoever asked'}`, held: (e) => (e.to === e.from ? `${short(e.from)} asked for your approval` : `${short(e.from)} asked to message ${short(e.to)}`), approved: (e) => (e.to === e.from ? `You approved what ${short(e.from)} asked` : `You approved ${short(e.from)} to ${short(e.to)}`), rejected: (e) => (e.to === e.from ? `You rejected what ${short(e.from)} asked` : `You rejected ${short(e.from)} to ${short(e.to)}`), doc: (e) => `${short(e.from)} edited ${e.doc}`,
       pin: (e) => `${e.from ? short(e.from) : 'You'} pinned something`, 'pin-new': () => 'A new report came in', 'pin-claim': (e) => `${short(e.from)} took a pin`, 'pin-review': (e) => `${short(e.from)} handed in work to review`, 'pin-lead': (e) => `${short(e.from)} handed in work to its leader` };
     const items = events.slice(-30).reverse().filter((e) => say[e.type]).map((e) => row(say[e.type](e), (e.demo ? 'Practice, ' : e.reply ? 'Reply, ' : '') + ago(e.ts), () => (e.type === 'doc' && !e.demo ? window.Library.open(e.doc) : find(e.from))));
     fill($('feed'), items.length ? items : [el('li', 'Nothing yet.')]); residents(); if (selected) card();

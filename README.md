@@ -267,7 +267,8 @@ A tester pins a fault to the leader, the leader gives it to a member, the member
 back, and the leader accepts it or returns it. None of that comes to you:
 
 ```bash
-claude-mesh pin assign P12 --to mms-db --body "fix this first"
+claude-mesh pin assign P12 --to mms-db --body "fix this first"      # also when another member already has it
+claude-mesh pin close P12 --body "the new build fixed it"           # no longer needed
 claude-mesh pin approve P12          # or: pin back P12 --body "what must change"
 claude-mesh pin ask-user P12 --body "needs a production change, because ..."
 ```
@@ -320,6 +321,20 @@ each need a Face ID signature; a plain "deny" does not. The QR code needs
 `MESH_APP_HOST` (the app's host name). Alerts say which agent needs you, not why, and need
 `MESH_APNS_KEY` (the `.p8` file, base64), `MESH_APNS_KEY_ID` and `MESH_APNS_TEAM_ID`. The app's side is in
 [docs/app-contract.md](docs/app-contract.md). Remove a lost phone on the same page: it is out at once.
+
+### Let agents call you
+
+An agent that needs you can ring your paired phone:
+
+```bash
+claude-mesh ask-user --body "Restart the API on prod. 10 s outage. Undo: restart again."   # may I?
+claude-mesh notify-user --body "The dongle needs plugging in"                              # look at this
+```
+
+Both go on your list in the office. `ask-user` waits for you to approve it there with your password; the agent is
+told your decision and must not go ahead before it. Your phone also rings when an agent asks approval to message
+another (`--approval`), and when a team leader passes a decision to you. It does not ring for ordinary pins.
+The alert says which agent and what sort of thing, never the text. One agent can ring at most once a minute and 12 times an hour.
 
 ### Pass your approval from one agent to another
 

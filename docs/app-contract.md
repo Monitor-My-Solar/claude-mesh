@@ -77,6 +77,8 @@ No newline at the end. For answers the JSON is `[{"pick":[1],"other":""}]`: keys
 
 Payload: `{aps: {alert: {title: "<agent> needs you"}, sound, category, "thread-id"}, prompt, agent}`. Never any chat text. Categories `MESH_ALLOW`, `MESH_QUESTION`, `MESH_LOOK`. One is sent when a question has been open 20 s.
 
+From 0.17.0 also `MESH_APPROVAL` ("needs your approval", `prompt` is the id of a row in `held`), `MESH_PIN` ("needs your decision", `prompt` is a pin id) and `MESH_ATTENTION` ("wants your attention", `prompt` is the id of a row in `held`). None of these is an open question in a chat: a tap should open the list of what is waiting. Rows in `held` may carry `self: true` (an agent asking approval for its own next step) or `notice: true` (nothing to approve). From one agent they come at least a minute apart, at most 12 an hour.
+
 - `MESH_ALLOW` may carry a Deny action marked `authenticationRequired`, which calls `deny` with `prompt`. No Allow action: a tap opens that prompt in the app, where Face ID signs it.
 - If Deny fails, say so in a local notification. Never leave the user believing it worked.
 

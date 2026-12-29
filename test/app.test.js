@@ -7,7 +7,7 @@ Object.assign(process.env, { MESH_STATE: path.join(tmp, 'state.json'), MESH_USER
 const { key: GUEST } = require('../src/guests.js').createGuests(process.env.MESH_GUESTS).create({ label: 'Dan', target: 'fw', docs: 'us', by: 'test' });
 const logged = []; for (const k of ['log', 'error']) { const f = console[k]; console[k] = (...a) => { logged.push(a.join(' ')); f(...a); }; }
 const APPLE = crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' }), alerts = []; let verdict = [200, ''];
-Object.assign(process.env, { MESH_APNS_KEY: Buffer.from(APPLE.privateKey.export({ type: 'pkcs8', format: 'pem' })).toString('base64'), MESH_APNS_KEY_ID: 'KID', MESH_APNS_TEAM_ID: 'TEAM', MESH_PUSH_WAIT_MS: '150' });
+Object.assign(process.env, { MESH_APNS_KEY: Buffer.from(APPLE.privateKey.export({ type: 'pkcs8', format: 'pem' })).toString('base64'), MESH_APNS_KEY_ID: 'KID', MESH_APNS_TEAM_ID: 'TEAM', MESH_PUSH_WAIT_MS: '150', MESH_RING_GAP_MS: '500', MESH_RATE_MAX: '1000', MESH_PAIR_MAX: '1000' });
 const apple = require('http2').createServer((req, res) => { let b = ''; req.on('data', (d) => { b += d; }); req.on('end', () => { alerts.push({ h: req.headers, b }); res.writeHead(verdict[0]); res.end(verdict[1] && JSON.stringify({ reason: verdict[1] })); }); });
 const { createRegistry } = require('../src/registry.js'), { createDevices } = require('../src/devices.js');
 let base, app, cookie, A, B;
@@ -126,6 +126,26 @@ test('an alert names the agent, never the question; an answered question sends n
   assert.strictEqual(h[':path'], `/3/device/${'ab'.repeat(32)}`); assert.strictEqual(h['apns-topic'], 'dev.x.mesh'); assert.ok(crypto.verify('sha256', Buffer.from(`${x}.${y}`), { key: APPLE.publicKey, dsaEncoding: 'ieee-p1363' }, Buffer.from(z, 'base64url'))); assert.strictEqual(JSON.parse(Buffer.from(y, 'base64url')).iss, 'TEAM');
   id = await ask('allow', { command: 'x' }); await A.call('deny', { prompt: id }); await sleep(300); assert.strictEqual(alerts.length, 1, 'answered in time');
   verdict = [410, 'Unregistered']; await ask('look', { cut: 'x' }); await sleep(350); assert.strictEqual(alerts.length, 2); assert.strictEqual(createDevices(process.env.MESH_DEVICES).alerts().length, 0);
+});
+
+test('an agent can call its user: for approval, for a look; the phone rings without the reason, and not without end', async () => {
+  verdict = [200, '']; assert.strictEqual((await A.call('push', { token: 'cd'.repeat(32), topic: 'dev.x.mesh', environment: 'sandbox' })).status, 200); alerts.length = 0;
+  const page = async (id, f) => (await (f ? fetch(`${base}/approve`, { method: 'POST', headers: { Cookie: cookie }, body: new URLSearchParams({ id, ...f }) }) : fetch(`${base}/approve?id=${id}`, { headers: { Cookie: cookie } }))).text();
+  const inbox = async () => { const { messages } = await (await fetch(`${base}/inbox?relay=box&wait=0`, { headers: { 'X-Mesh-Token': TOKEN } })).json(); await machine('/ack', { ids: messages.map((m) => m.id) }); return messages; };
+  const raise = (more) => machine('/send', { to: 'box/w', from: 'box/w', body: `restart prod WHY-7a1`, ...more });
+  // For its own next step.
+  const a = await raise({ approval: true }); assert.ok(a.held && a.self && a.pinged); await sleep(100); assert.strictEqual(alerts.length, 1);
+  assert.deepStrictEqual(JSON.parse(alerts[0].b), { aps: { alert: { title: 'w needs your approval' }, sound: 'default', category: 'MESH_APPROVAL', 'thread-id': 'box/w' }, prompt: a.id, agent: 'box/w' });
+  assert.ok((await A.call('home')).held.some((h) => h.id === a.id && h.self)); assert.match(await page(a.id), /May this agent go ahead/); assert.strictEqual((await inbox()).length, 0, 'nothing before the yes');
+  assert.match(await page(a.id, { decision: 'seen' }), /Wrong password/, 'an approval cannot be waved through as seen'); await page(a.id, { decision: 'approve', password: PW }); let got = await inbox(); assert.strictEqual(got.length, 1, 'told once'); assert.strictEqual(got[0].approved.by, 'zak');
+  const envelope = require('../src/relay.js').envelopeFor(got[0]); assert.match(envelope, /USER-APPROVED/); assert.match(envelope, /no reply needed/);
+  // A look: one at a time, never an approval, and never sent to an agent. The second ring waits its turn.
+  const n1 = await raise({ attention: true }), n2 = await raise({ attention: true }); assert.ok(n1.notice && n2.pinged); await sleep(100); assert.strictEqual(alerts.length, 1, 'not twice within the gap'); await sleep(600); assert.strictEqual(alerts.length, 2); assert.strictEqual(JSON.parse(alerts[1].b).prompt, n2.id);
+  assert.match(await page(n1.id), /No such request/); assert.match(await page(n2.id), /nothing to approve/); assert.match(await page(n2.id, { decision: 'approve', password: PW }), /off your list/); assert.strictEqual((await inbox()).length, 0);
+  const no = await raise({ approval: true }); await page(no.id, { decision: 'reject' }); got = await inbox(); assert.ok(got.length === 1 && /REJECTED your request/.test(got[0].body) && !got[0].approved); await sleep(700); assert.strictEqual(alerts.length, 2, 'decided before its turn: no ring');
+  await machine('/register', { name: 'other', group: 'box', relay: 'box', sessionId: 'sid-o', version: '0.15.0' }); assert.ok((await machine('/send', { to: 'box/other', from: 'box/w', body: 'x', attention: true })).error); assert.ok((await machine('/send', { to: 'box/w', from: 'nobody/cli', body: 'x', attention: true })).error);
+  assert.strictEqual((await post(`${base}/send`, { to: 'fw', from: 'x', body: 'x', attention: true }, { 'X-Mesh-Token': GUEST })).status, 403);
+  let last; for (let i = 0; i < 14; i++) { last = await raise({ attention: true }); await sleep(520); } assert.strictEqual(last.pinged, false, 'an agent in a loop stops ringing'); assert.ok(alerts.length <= 12); assert.ok(!alerts.some((x) => x.b.includes('WHY-7a1')));
 });
 
 test('the published test vectors work with the registry\'s own code', async () => {

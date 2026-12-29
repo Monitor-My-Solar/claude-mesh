@@ -6,6 +6,8 @@ const { test, run, assert, sleep, until } = require('./helpers.js');
 
 const TOKEN = 'test-token-0123456789', PW = 'correct horse 1', ROOT = path.join(__dirname, '..'), tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'mesh-teams-'));
 Object.assign(process.env, { MESH_STATE: path.join(tmp, 'state.json'), MESH_USERS: path.join(tmp, 'users.json'), MESH_GUESTS: path.join(tmp, 'guests.json'), MESH_TOKEN: TOKEN, MESH_CONFIG_DIR: path.join(tmp, 'cfg'), MESH_PIN_TICK_MS: '50', MESH_PIN_LEAD_MS: '400', MESH_RATE_MAX: '1000', MESH_PAIR_MAX: '1000' });
+// Who the pin board calls the user for.
+const P = require('../src/pins.js'), called = [], make = P.createPins; P.createPins = (o) => make({ ...o, onUser: (pin, from) => { called.push([pin.id, from]); o.onUser(pin, from); } });
 const { createRegistry } = require('../src/registry.js'), { stamp, span } = require('../src/time.js');
 let base, server, cookie;
 const ids = require('../src/identity.js'), call = async (p, o = {}) => { const r = await ids.call({ registry: base, token: TOKEN, relayId: 'box' }, p, o); return { status: r.status, body: await r.json().catch(() => ({})) }; };
@@ -44,6 +46,24 @@ test('fault -> leader -> worker -> back -> fixed -> accepted, without the user',
   assert.ok(to(e, 'worker').length === 1 && to(e, 'bench').length === 1); for (const x of e) assert.ok(!x.approved && !/user "?\w*"? ?APPROVED|Your user APPROVED/.test(x.body), x.body);
 });
 
+test('the leader can move a pin a member already has, and close what is not needed; not the user\'s, and not another team\'s', async () => {
+  const id = await pin('bench', 'db-lead'); await act('assign', 'lead', id, { to: 'db' }); assert.ok((await act('claim', 'worker', id)).pin); await mail();
+  assert.strictEqual((await act('assign', 'lead', id, { to: 'db' })).status, 409, 'it is already there'); assert.strictEqual((await act('assign', 'other', id, { to: 'box/bench' })).status, 403);
+  const a = await act('assign', 'lead', id, { to: 'box/bench', body: 'you have the rig' }); assert.strictEqual(a.pin?.to, 'box/bench', a.error); let l = await mail(); assert.ok(to(l, 'worker').some((m) => /STOP work on it/.test(m.body) && m.body.includes('you have the rig')) && to(l, 'bench').length === 1);
+  assert.strictEqual((await act('submit', 'worker', id, { body: 'late' })).status, 409, 'the old holder cannot hand it in'); await act('claim', 'bench', id);
+  for (const w of ['bench', 'worker', 'other']) assert.strictEqual((await act('close', w, id, { body: 'x' })).status, 403); assert.strictEqual((await act('close', 'lead', id)).status, 400, 'needs a reason'); await mail();
+  assert.strictEqual((await act('close', 'lead', id, { body: 'fixed upstream' })).pin.state, 'closed'); l = await mail(); assert.ok(to(l, 'bench').some((m) => /CLOSED/.test(m.body)) && to(l, 'bench').some((m) => /closed by box\/lead/.test(m.body)) && l.every((m) => !m.approved)); assert.strictEqual((await act('close', 'lead', id, { body: 'x' })).status, 409);
+  // Handed in: the leader can give it to someone else, or close it.
+  const r = await pin('bench', 'db'); await act('claim', 'worker', r); await act('submit', 'worker', r, { body: 'half' }); assert.ok((await act('assign', 'lead', r, { to: 'box/bench' })).pin); await act('claim', 'bench', r); await act('submit', 'bench', r, { body: 'done' }); assert.strictEqual((await act('close', 'lead', r, { body: 'dropped' })).pin.state, 'closed');
+  // Nobody else's work: another repo's pins are out of reach, unless the team wrote them and nobody has started.
+  const o = await pin('other', 'web'); assert.strictEqual((await act('close', 'lead', o, { body: 'x' })).status, 403); assert.strictEqual((await act('assign', 'lead', o, { to: 'db' })).status, 409);
+  const w = await pin('bench', 'web'); await act('claim', 'other', w); assert.strictEqual((await act('close', 'lead', w, { body: 'x' })).status, 403, 'someone outside has started'); await act('release', 'other', w); assert.strictEqual((await act('close', 'lead', w, { body: 'x' })).pin.state, 'closed');
+  // What the user pinned: only they close it, and the leader can ask, even while a member has it.
+  await form('/board', { to: 'db', title: 'User wish', body: 'x', password: PW }); const u = (await call('/pins')).body.pins.find((p) => p.title === 'User wish').id; await act('claim', 'worker', u); assert.ok(/only your user/.test((await act('close', 'lead', u, { body: 'x' })).error)); await mail();
+  const n = called.length, q = await act('ask-user', 'lead', u, { body: 'no longer needed?' }); assert.strictEqual(q.pin?.state, 'review', q.error); assert.strictEqual(called.length, n + 1); assert.ok(to(await mail(), 'worker').some((m) => /STOP/.test(m.body))); assert.strictEqual((await act('close', 'lead', u, { body: 'x' })).status, 409); assert.strictEqual((await act('assign', 'lead', u, { to: 'db' })).status, 409);
+  await form('/pin', { id: u, decision: 'close', password: PW }); await form('/pin', { id: o, decision: 'close', password: PW }); await mail(); called.length = 0;
+});
+
 test('the leader finishes its own team\'s pins; anyone else\'s still go to the user', async () => {
   const a = await pin('worker', 'db-lead'); await act('claim', 'lead', a); assert.strictEqual((await act('submit', 'lead', a, { body: 'done' })).pin.state, 'done');
   const b = await pin('other', 'db-lead'); await act('claim', 'lead', b); const s = await act('submit', 'lead', b, { body: 'done' }); assert.ok(s.pin.state === 'review' && !s.pin.lead); assert.ok((await act('approve', 'lead', b)).status === 409); await mail();
@@ -72,7 +92,7 @@ test('what the user pinned is checked by the leader, then decided by the user', 
 
 test('a leader can pass a decision up, and work going round in circles comes up by itself', async () => {
   const a = await pin('bench', 'db'); await act('claim', 'worker', a); await act('submit', 'worker', a, { body: 'needs prod' }); assert.strictEqual((await act('ask-user', 'lead', a)).status, 400);
-  const u = await act('ask-user', 'lead', a, { body: 'may we touch prod?' }); assert.ok(u.pin.state === 'review' && !u.pin.lead); assert.ok((await (await fetch(`${base}/pin?id=${a}`, { headers: { Cookie: cookie } })).text()).includes('may we touch prod?')); await mail();
+  const u = await act('ask-user', 'lead', a, { body: 'may we touch prod?' }); assert.ok(u.pin.state === 'review' && !u.pin.lead); assert.deepStrictEqual([called.length, called[0][0]], [1, a], 'called for the decision, and not when work was handed in'); assert.ok((await (await fetch(`${base}/pin?id=${a}`, { headers: { Cookie: cookie } })).text()).includes('may we touch prod?')); await mail();
   await form('/pin', { id: a, decision: 'approve', note: 'only on Sunday', password: PW }); const got = await mail(), l = to(got, 'lead'); assert.ok(l.length === 1 && /APPROVED/.test(l[0].body) && l[0].body.includes('only on Sunday') && !l[0].approved && to(got, 'worker')[0].approved);
   for (const [decision, word] of [['back', 'SENT BACK'], ['close', 'CLOSED']]) { const x = await pin('bench', 'db'); await act('claim', 'worker', x); await act('submit', 'worker', x, { body: 'y' }); await act('ask-user', 'lead', x, { body: 'ok?' }); await mail(); await form('/pin', { id: x, decision, note: 'no', password: PW }); assert.ok(to(await mail(), 'lead').some((m) => m.body.includes(word))); if (decision === 'back') await form('/pin', { id: x, decision: 'close', password: PW }); await mail(); }
   const b = await pin('bench', 'db'); await act('claim', 'worker', b); let r; for (let i = 0; i < 6; i++) { await act('submit', 'worker', b, { body: `try ${i}` }); r = await act('back', 'lead', b, { body: 'still wrong' }); } assert.ok(r.pin.state === 'review' && !r.pin.lead); await mail();
