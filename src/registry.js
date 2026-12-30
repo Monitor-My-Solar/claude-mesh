@@ -18,6 +18,7 @@ const { createStore, slugName, MAX_DOC } = require('./docs.js');
 const { createDocSubs } = require('./docsub.js');
 const G = require('./guests.js');
 const { createPins } = require('./pins.js');
+const { createPinArchive } = require('./pinarchive.js');
 const { createFeeds } = require('./feeds.js');
 const { createOffice } = require('./office.js');
 const { createChat } = require('./chat.js');
@@ -461,7 +462,7 @@ function createRegistry({ token = process.env.MESH_TOKEN || '', allowInsecure = 
     may: (name, doc, text) => { const g = peers.get(name)?.guest && guests.get(peers.get(name).guest); return !peers.get(name)?.guest || !!(guests.active(g) && G.docAllowed(g, doc) && !guestBlock(g.id, text)); } });
 
   // The pin board: work for agents, and finished work for a person.
-  const pins = createPins({ peers, roles, enqueue, persist: () => persist(),
+  const pins = createPins({ peers, roles, enqueue, persist: () => persist(), archive: createPinArchive(process.env.MESH_PIN_ARCHIVE || path.join(path.dirname(STATE_FILE), 'pins')),
     onUser: (pin, from) => callUser({ id: pin.id, kind: 'pin', addr: from, what: 'needs your decision', open: () => pin.state === 'review' }),
     record: (type, pin, from, to) => note(type, { id: pin.id, fromAddr: from, intent: 'pin' }, to) });
   setInterval(() => pins.tick(), Number(process.env.MESH_PIN_TICK_MS || 20_000)).unref();

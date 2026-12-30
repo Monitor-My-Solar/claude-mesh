@@ -44,7 +44,8 @@ const LEAD_MS   = Number(process.env.MESH_PIN_LEAD_MS   || 60 * MIN);   // work 
 const MAX_ROUNDS = Number(process.env.MESH_PIN_ROUNDS || 5);            // sent back this often by a leader: a person should look
 const MAX_TEAMS = 20, MAX_MEMBERS = 20;
 const KEEP_MS   = 30 * 86_400_000;       // finished pins
-const MAX_PINS = 1000, MAX_OPEN_PER_AUTHOR = 30, MAX_LOG = 40;
+const KEEP_DONE = Number(process.env.MESH_PIN_KEEP_DONE || 300);        // finished pins on the board; older ones go to the archive
+const MAX_PINS = Number(process.env.MESH_PIN_MAX || 1000), MAX_OPEN_PER_AUTHOR = 30, MAX_LOG = 40;
 const LIVE = new Set(['new', 'open', 'claimed', 'review']);
 
 const line = (v, max) => String(v ?? '').replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, ' ').trim().slice(0, max);
@@ -58,7 +59,7 @@ const fail = (status, error, extra = {}) => ({ status, error, ...extra });
  * @param o.persist  () -> void
  * @param o.record   (type, pin, from, to) -> void     activity feed, never the text
  */
-function createPins({ peers, roles, enqueue, persist, record, onUser = () => {} }) {
+function createPins({ peers, roles, enqueue, persist, record, onUser = () => {}, archive = null }) {
   const pins = new Map(), teams = new Map();
   let seq = 0;
 
@@ -176,6 +177,13 @@ function createPins({ peers, roles, enqueue, persist, record, onUser = () => {} 
     record('pin-offer', pin, '', addr(p));
   }
 
+  /** Finished pins make room. A feed's stay their 30 days: they are how the same report is known when it comes again. */
+  function tidy() {
+    const done = [...pins.values()].filter((p) => !LIVE.has(p.state) && p.origin !== 'feed'); if (!archive || done.length <= KEEP_DONE) return false;
+    const old = done.sort((a, b) => a.updated - b.updated).slice(0, done.length - KEEP_DONE);
+    try { archive.put(old); } catch (e) { console.error(`[registry] could not archive finished pins, keeping them: ${e.message}`); return false; }
+    for (const p of old) pins.delete(p.id); return true;
+  }
   /** Move things along. Cheap, and safe to call as often as anything changes. */
   function tick() {
     const now = Date.now(); let changed = placeAll();
@@ -195,6 +203,7 @@ function createPins({ peers, roles, enqueue, persist, record, onUser = () => {} 
       } else if (LIVE.has(pin.state) === false && now - pin.updated > KEEP_MS) { pins.delete(pin.id); changed = true; }
     }
     if (askLate(now)) changed = true;
+    if (tidy()) changed = true;
     const open = [...pins.values()].filter((p) => p.state === 'open').sort((a, b) => b.high - a.high || a.created - b.created);
     for (const pin of open) {
       if (pin.offers.some((o) => now - o.ts < OFFER_MS && find(o))) continue;           // someone is deciding
@@ -280,7 +289,8 @@ function createPins({ peers, roles, enqueue, persist, record, onUser = () => {} 
     if (!title) return fail(400, 'a pin needs a title');
     const feed = by.feed, author = by.user ? { name: by.user, sid: '' } : feed ? { name: `feed: ${feed.label}`, sid: '' } : authorOf(by.peer), key = feed ? (line(d.key, 180) && `${feed.id}:${line(d.key, 180)}`) : line(d.key, 200);
     if (key) { const had = [...pins.values()].find((p) => p.key === key && (feed || LIVE.has(p.state))); if (had) return { pin: had, existed: true }; }
-    if (pins.size >= MAX_PINS) return fail(507, 'the pin board is full');
+    const live = [...pins.values()].filter((p) => LIVE.has(p.state)).length;      // finished work never stands in the way of new work
+    if (live >= MAX_PINS) return fail(507, `the pin board is full: ${live} pins are waiting or being worked on. Tell your user`);
     if (!by.user && !feed && [...pins.values()].filter((p) => p.state === 'open' && p.origin === 'agent' && isPeer(by.peer, p.by)).length >= MAX_OPEN_PER_AUTHOR)
       return fail(429, `you already have ${MAX_OPEN_PER_AUTHOR} open pins`);
     const to = feed ? feed.target : address(d.to); if (to.error) return to;
@@ -291,7 +301,7 @@ function createPins({ peers, roles, enqueue, persist, record, onUser = () => {} 
     pins.set(pin.id, pin); log(pin, author.name, feed ? 'reported' : 'pinned'); record(feed ? 'pin-new' : 'pin', pin, by.peer ? author.name : '', ''); persist(); tick();
     return { pin };
   }
-  const get = (id) => pins.get(String(id || '').trim().toUpperCase()) || null;
+  const get = (id) => { const k = String(id || '').trim().toUpperCase(); return pins.get(k) || archive?.get(k) || null; };
   const held = (id, peer) => {
     const pin = get(id); if (!pin) return fail(404, `no pin ${line(id, 20)}`);
     if (!peer) return fail(400, 'run this from inside an agent session: a pin is held by a session');
